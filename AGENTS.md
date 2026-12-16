@@ -68,3 +68,7 @@ When helping pick destinations (not a single named route/date), follow `.cursor/
 ## Private-data boundary
 
 This tree is the public export. Do not add scraped caches, CSVs, personal trip scripts or routes, reservation data, browser session files, or paths from a private repository. Heuristic price *bands* in the viajante skill are allowed; live scrapes and personal trip JSON are not.
+
+## Verification
+
+Replay the same recorded response through the affected parser and the public output. Check that a missing fare stays unknown and a failed fetch is distinguishable from a successful empty result.
