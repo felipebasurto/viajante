@@ -291,6 +291,49 @@ class BookingHotelsSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(booking_module.BookingStayMismatch, "city page"):
             booking_module._check_stay_dates(page, query())
 
+    def test_redirect_cannot_substitute_a_smaller_party_or_another_stay(self):
+        stay = query(adults=6, rooms=2)
+        applied = build_applied_filters(stay, currency="EUR")
+        for changed in (
+            "group_adults=2",
+            "no_rooms=1",
+            "group_children=1",
+            "group_adults=6&group_adults=2",
+            "checkin=" + str(stay.check_out),
+            "checkout=",
+        ):
+            page = FakePage(cards=[provider_card()], empty_selectors=EMPTY_STATE_SELECTORS)
+            page.url = "https://www.booking.com/searchresults.html?ss=private&" + changed
+            with (
+                self.subTest(changed=changed),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(page, "goto"),
+            ):
+                with self.assertRaises(booking_module.BookingStayMismatch) as caught:
+                    self.source_for(page, Path(tmp)).fetch(stay, applied, 24)
+                self.assertNotIn("private", str(caught.exception))
+        page.url = "https://www.booking.com/searchresults.html"
+        booking_module._check_stay_dates(page, stay)
+        self.assertIsNone(BookingHotelsSource._extract_card(provider_card()).priced_adults)
+
+    def test_redirected_party_is_not_an_empty_search(self):
+        page = FakePage(empty_selectors=EMPTY_STATE_SELECTORS)
+        page.url = "https://www.booking.com/searchresults.html?group_adults=2"
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(page, "goto") as navigate,
+            patch("viajante.hotels.interruptible_sleep", side_effect=AssertionError),
+            patch(
+                "viajante.hotels.BookingHotelsSource", return_value=self.source_for(page, Path(tmp))
+            ),
+            patch("viajante.hotels.playwright_available", return_value=True),
+        ):
+            report = search_hotels([query(adults=6)], source="booking", currency="EUR")
+        navigate.assert_called_once()
+        result = stamp_search(dict(report.to_dict()))
+        self.assertEqual(result["error_code"], "markup_drift")
+        self.assertEqual(result["empty_reason"], "not_loaded")
+
     def test_wrong_dates_reject_even_a_recognized_empty_state(self) -> None:
         day = FakeLocator(count=1, visible=True)
         page = FakePage(

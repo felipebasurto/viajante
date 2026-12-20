@@ -128,15 +128,29 @@ class BookingStayMismatch(Exception):
     """Booking displayed a different stay from the one requested."""
 
 
+def _stay_params(query: HotelQuery) -> dict[str, str]:
+    return {
+        "checkin": query.check_in.isoformat(),
+        "checkout": query.check_out.isoformat(),
+        "group_adults": str(query.adults),
+        "no_rooms": str(query.rooms),
+        "group_children": "0",
+    }
+
+
 def _check_stay_dates(page, query: HotelQuery) -> None:
     location = urlsplit(getattr(page, "url", "") or "")
-    if (
-        location.path.startswith("/city/")
-        and not {"checkin", "checkout"} <= parse_qs(location.query).keys()
-    ):
+    params = parse_qs(location.query, keep_blank_values=True)
+    if location.path.startswith("/city/") and not {"checkin", "checkout"} <= params.keys():
         raise BookingStayMismatch(
             "Booking opened a city page without the requested dates. Availability is unknown."
         )
+    # A redirect can contradict the request, never confirm a card's priced occupancy.
+    for key, value in _stay_params(query).items():
+        if key in params and set(params[key]) != {value}:
+            raise BookingStayMismatch(
+                "Booking changed the dates or occupancy. Availability is unknown."
+            )
     months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
     for field, expected in (("start", query.check_in), ("end", query.check_out)):
         element = page.locator(f'[data-testid="date-display-field-{field}"]').first
@@ -177,11 +191,7 @@ def build_applied_filters(
 
     params = {
         "ss": query.location,
-        "checkin": query.check_in.isoformat(),
-        "checkout": query.check_out.isoformat(),
-        "group_adults": str(query.adults),
-        "no_rooms": str(query.rooms),
-        "group_children": "0",
+        **_stay_params(query),
         "selected_currency": currency,
         "lang": html_lang,
         "order": "price",

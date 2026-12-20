@@ -668,6 +668,9 @@ The `hotels` command and MCP default to Google Hotels. Without an explicit sourc
 `trip` and the Python library keep their Booking.com default. Google ratings
 use a 0–5 scale; Booking.com ratings use 0–10, so choose the threshold for your
 source. Google Hotels HTTP retries with the same 3 attempts and 8 s backoff as Booking. Booking waits up to 25 seconds for cards or a known empty state after navigation and overlays.
+If a Booking redirect contradicts the dates or occupancy, the search returns
+`markup_drift` even for an empty page. A matching URL does not prove the
+occupancy priced on an individual card.
 A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop. Non-property titles such as `closed`
 and cards tagged only as restaurants are dropped. Google returns a shortlist. A named point, a rating threshold, more than two adults,
 multiple rooms or `--top` above 18 adds a relevance page alongside the price page.
