@@ -116,6 +116,7 @@ from viajante.split import (
 )
 from viajante.split_filters import SplitFilters
 from viajante.storage import reports_payload, write_json_atomic
+from viajante.tariffs import CATALOGS, lookup_tariffs
 from viajante.trip import (
     search_trip,
     stay_window_from_trips,
@@ -2079,6 +2080,14 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_proxy_flag(recheck)
     _add_save_flag(recheck)
 
+    tariffs = sub.add_parser("tariffs", help="Read a local rate sheet, not live availability",
+                             epilog="  ".join(f"{k}: {v}" for k, v in CATALOGS.items()))
+    tariffs.add_argument("catalog", choices=CATALOGS)
+    tariffs.add_argument("--import-file", type=Path, help="Validate and install a local copy")
+    tariffs.add_argument("--route", help="GSA airport pair, e.g. BOS-DCA")
+    tariffs.add_argument("--departure-date", help="GSA travel date (YYYY-MM-DD)")
+    _add_save_flag(tariffs)
+
     batch = sub.add_parser("batch", help="Plan a flight or stay grid, or resume one wave")
     batch.add_argument("spec", help="JSON object with origins and destinations or locations, "
                        "windows [[start,end]], nights, parties, filters, providers and currency")
@@ -2152,6 +2161,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if code == 0 else 1
 
     try:
+        if args.cmd == "tariffs":
+            try:
+                report = lookup_tariffs(args.catalog, route=args.route,
+                                        departure_date=args.departure_date,
+                                        import_file=args.import_file)
+                if args.save:
+                    write_json_atomic(report, Path(args.save))
+            except (ValueError, OSError) as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            if report["status"] == "failed":
+                print(report["error_code"], report["source_url"], file=sys.stderr)
+                return 2
+            print("Local import · availability unknown ·", report["provider"],
+                  report["price_basis"], report.get("access", ""))
+            for rate in report["rates"] + (report.get("service_fees") or []):
+                print(rate.get("title") or f"{rate['airline']} {rate['fare_code']}",
+                      rate["amount"], report["currency"])
+            return 0
         if args.cmd == "batch":
             try:
                 result = search_batch(

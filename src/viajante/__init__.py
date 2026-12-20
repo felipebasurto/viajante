@@ -8,7 +8,7 @@ modules are internal.
 Callables: ``search_batch``, ``get_flights``, ``search_flights``, ``search_dates``, ``search_flex``,
 ``search_explore``, ``search_hotels``, ``search_trip``, ``search_hidden_city``,
 ``get_hotel_details``, ``lookup_airports``, ``validate_itinerary``,
-``compare_award``, ``load_award_offer``, ``transfer_paths``.
+``compare_award``, ``load_award_offer``, ``transfer_paths``, ``lookup_tariffs``.
 
 ``get_flights`` takes a route spec (``JFK-LHR:YYYY-MM-DD``) or trip objects, not
 a sentence. ``search_hotels`` defaults to ``source="booking"`` and needs the
@@ -70,6 +70,7 @@ _EXPORTS: dict[str, str] = {
     "get_hotel_details": "viajante.details",
     "search_explore": "viajante.explore",
     "lookup_airports": "viajante.airports",
+    "lookup_tariffs": "viajante.tariffs",
     "search_hidden_city": "viajante.skiplagged",
     "search_hotels": "viajante.hotels",
     "search_trip": "viajante.trip",
