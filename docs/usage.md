@@ -544,6 +544,10 @@ Never use a property capacity to fill them. Taxes must be included and extra
 fees known in the same basis (zero only if proved). Omit unknown fields.
 `delta` and `delta_pct` use the named reference and matching scopes, including
 `free` vs `non_refundable`; `conditional` or missing terms do not compare.
+Set `vary` (`--vary`) to `date` or `nights` to allow that difference alone
+in the deltas. This compares totals, not nightly rates. The default `exact`
+requires both to match. The frontier and combined cost always use exact dates
+and lengths.
 `non_dominated` uses only comparable complete triples of cost, minutes and
 stops. A null is not a tie. Each cell retains its input. No FX or Skiplagged.
 `combine_with` (`--combine-with`) adds only a compatible group package and

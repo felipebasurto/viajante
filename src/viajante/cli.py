@@ -32,7 +32,7 @@ from viajante.cli_report import (
     _print_split_report,
     _print_trip_total,
 )
-from viajante.comparison import compare_quotes
+from viajante.comparison import ComparisonAxis, compare_quotes
 from viajante.dates import (
     MAX_DATE_WINDOW_DAYS,
     MAX_FLEX_DAYS,
@@ -2084,6 +2084,12 @@ def _build_parser() -> argparse.ArgumentParser:
     compare = sub.add_parser("compare", help="Compare caller-supplied quotes locally")
     compare.add_argument("quotes", help="JSON array of quotes with IDs, scope and terms")
     compare.add_argument("--reference", required=True, help="Quote ID for price differences")
+    compare.add_argument(
+        "--vary",
+        choices=get_args(ComparisonAxis),
+        default="exact",
+        help="Allow one time dimension to differ for price deltas only",
+    )
     compare.add_argument("--combine-with", help="Compatible stay or package ID to add")
     _add_save_flag(compare)
 
@@ -2183,18 +2189,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     json.loads(args.quotes),
                     reference=args.reference,
                     combine_with=args.combine_with,
+                    vary=args.vary,
                 )
                 if args.save:
                     write_json_atomic(comparison, Path(args.save))
             except (ValueError, OSError) as exc:
                 print(exc, file=sys.stderr)
                 return 1
-            print("ID  Provider  Total  Currency  Basis  Δ vs", args.reference, " Δ%  Frontier")
+            print(
+                "ID  Provider  Date  Nights  Total  Currency  Basis  Δ vs",
+                args.reference,
+                " Δ%  Frontier",
+            )
             for row in comparison["cells"]:
                 q = row["quote"]
                 print(
                     q["id"],
                     q["provider"],
+                    q["date"],
+                    q["nights"],
                     row["total"],
                     q["currency"],
                     q["basis"],

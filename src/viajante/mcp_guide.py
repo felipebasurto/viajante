@@ -82,6 +82,7 @@ compare_quotes takes caller-supplied rows, never ledger evidence. Use origin for
 location and rooms for stays, and name the destination airport, date and nights.
 Pass priced_adults, priced_rooms, taxes_included, extra_fees in the same basis and
 currency, cabin and refund only if established. A null difference is not a tie.
+Set vary to date or nights to allow that one difference in price deltas only.
 non_dominated considers complete price/minutes/stops triples within each scope.
 combine_with adds a compatible group package and stay, never a pair of one-ways.
 

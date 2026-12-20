@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Mapping, Sequence, get_args
+from typing import Literal, Mapping, Sequence, get_args
 
 from viajante.airports import is_known_iata
 from viajante.envelope import stamp_local
@@ -16,12 +16,17 @@ _SCOPE = (
 )
 _FLIGHT = {"origin", "cabin", "minutes", "stops"}
 _STAY = {"location", "rooms", "priced_rooms"}
+ComparisonAxis = Literal["exact", "date", "nights"]
 
 
 def compare_quotes_tool(
-    quotes: list[dict[str, object]], *, reference: str, combine_with: str | None = None
+    quotes: list[dict[str, object]],
+    *,
+    reference: str,
+    combine_with: str | None = None,
+    vary: ComparisonAxis = "exact",
 ) -> Mapping[str, object]:
-    return compare_quotes(quotes, reference=reference, combine_with=combine_with)
+    return compare_quotes(quotes, reference=reference, combine_with=combine_with, vary=vary)
 
 
 def _cost(q: dict) -> tuple[Decimal | None, list[str]]:
@@ -97,9 +102,15 @@ def _cost(q: dict) -> tuple[Decimal | None, list[str]]:
 
 
 def compare_quotes(
-    quotes: Sequence[Mapping[str, object]], *, reference: str, combine_with: str | None = None
+    quotes: Sequence[Mapping[str, object]],
+    *,
+    reference: str,
+    combine_with: str | None = None,
+    vary: ComparisonAxis = "exact",
 ) -> dict:
-    """Compare with a named row inside exact scopes, retaining every input."""
+    """Compare against a named row, optionally varying one time dimension for deltas."""
+    if vary not in get_args(ComparisonAxis):
+        raise ValueError("vary must be exact, date or nights")
     if not isinstance(quotes, (list, tuple)) or not 1 <= len(quotes) <= 256:
         raise ValueError("Pass 1–256 quotes")
     rows: dict[str, dict] = {}
@@ -141,7 +152,14 @@ def compare_quotes(
         amount = costs[key]
         if key not in scopes or amount is None:
             continue
-        if base is not None and scopes[key] == scopes.get(reference):
+        # Price deltas can show the cost of a different date or length, but
+        # fewer nights never make a row dominate a longer stay.
+        if (
+            reference in scopes
+            and base is not None
+            and bool(rows[key]["nights"]) == bool(rows[reference]["nights"])
+            and all(rows[key].get(k) == rows[reference].get(k) for k in _SCOPE if k != vary)
+        ):
             diff = amount - base
             cell.update(delta=float(diff), delta_pct=float(round(diff * 100 / base, 4)))
         if key in metrics:
@@ -178,5 +196,11 @@ def compare_quotes(
             evidence="derived",
         )
     return stamp_local(
-        dict(evidence="caller_supplied", reference=reference, cells=cells, combined=combined)
+        dict(
+            evidence="caller_supplied",
+            reference=reference,
+            vary=vary,
+            cells=cells,
+            combined=combined,
+        )
     )

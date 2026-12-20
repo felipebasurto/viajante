@@ -51,6 +51,33 @@ STAY = dict(
 
 
 class Comparisons(unittest.TestCase):
+    def test_one_explicit_axis_at_a_time_and_no_relaxed_joint_cost(self):
+        later = str(date.fromisoformat(DAY) + timedelta(days=1))
+        options = [
+            FLIGHT,
+            dict(FLIGHT, id="later", date=later, amount=980),
+            dict(FLIGHT, id="longer", nights=10, amount=1200),
+            dict(FLIGHT, id="both", nights=10, date=later, amount=1100),
+            dict(FLIGHT, id="fx", date=later, amount=200, currency="NZD"),
+        ]
+        for axis, expected in (
+            ("exact", [0, None, None, None, None]),
+            ("date", [0, -20, None, None, None]),
+            ("nights", [0, None, 200, None, None]),
+        ):
+            report = compare_quotes(options, reference="f", vary=axis)
+            self.assertEqual(report["vary"], axis)
+            self.assertEqual([c["delta"] for c in report["cells"]], expected)
+            self.assertTrue(report["cells"][2]["non_dominated"])
+        with self.assertRaises(ValueError):
+            compare_quotes(options, reference="f", vary="adults")
+        with self.assertRaises(ValueError):
+            compare_quotes(
+                [FLIGHT, dict(STAY, date=later)], reference="f", vary="date", combine_with="s"
+            )
+        splits = [dict(FLIGHT, kind="split"), dict(FLIGHT, kind="split", id="one", nights=0)]
+        self.assertIsNone(compare_quotes(splits, reference="f", vary="nights")["cells"][1]["delta"])
+
     def test_provider_disagreement_and_frontier(self):
         rows = [
             FLIGHT,
