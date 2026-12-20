@@ -75,3 +75,14 @@ class Tariffs(unittest.TestCase):
         self.assertEqual(lookup_tariffs("banff")["status"], "ok")
         with self.assertRaises(ValueError):
             lookup_tariffs("../other")
+
+    def test_invalid_unrelated_row_cannot_replace_valid_contracts(self):
+        args = dict(route="BOS-DCA", departure_date="2027-03-14")
+        old = self.load("gsa", GSA, "--route", "BOS-DCA", "--departure-date", "2027-03-14")
+        bad = self.root / "broken"
+        bad.write_text(GSA + GSA.splitlines()[1].replace("BOS", "JFK").replace("102", "NaN"))
+        result = lookup_tariffs("gsa", import_file=bad, **args)
+        self.assertEqual(result["error_code"], "catalog_unreadable")
+        self.assertEqual(old, lookup_tariffs("gsa", **args))
+        self.assertIn("imported_at", old)
+        self.assertIsNone(old["observed_at"])
