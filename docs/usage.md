@@ -500,6 +500,9 @@ index, independent of the execution position. Use `next_cursor` to page
 through allocated cells (default five, at most 31) and `next_index` to see
 where a new wave starts. `full:true` returns the original report including
 errors and offer evidence. No new live ledger selections are issued. Use
+`priced_only:true` (`--priced-only`) to page through unexpired priced
+cells only. Indices, `progress` and errors still describe the original grid.
+To retrieve failed or historical cells, omit that flag. Use
 `batch_id` + index + offer position within the retrieved report, not a hotel
 selection ID from another process. For packaged flights, timings and stops
 in the short view describe the outbound; check both legs in the full report.

@@ -311,10 +311,16 @@ def _page(
     if cursor > end:
         raise ValueError("cursor exceeds allocated cells")
     cells = []
+    next_cursor = None
+    condition = "AND state='priced' AND expires>:now" if plan["priced_only"] else ""
     for i, state, started, expires, data in db.execute(
-        "SELECT id,state,started,expires,data FROM cells WHERE id>=? ORDER BY id LIMIT ?",
-        (cursor, limit),
+        "SELECT id,state,started,expires,data FROM cells WHERE id>=:cursor "
+        f"{condition} ORDER BY id LIMIT :size",
+        {"cursor": cursor, "now": now, "size": limit + 1},
     ):
+        if len(cells) == limit:
+            next_cursor = i
+            break
         expired = expires is not None and expires <= now
         cell = dict(
             index=i,
@@ -395,11 +401,10 @@ def _page(
                     for offer in q.get("offers", [])
                 ]
         cells.append(cell)
-    next_index = cursor + len(cells)
     plan.update(
         cells=cells,
         next_index=end if end < grid.valid else None,
-        next_cursor=next_index if next_index < end else None,
+        next_cursor=next_cursor,
         used=used,
         stopped=stopped,
         progress=progress,
@@ -510,6 +515,7 @@ def _run(
     db.execute("CREATE TABLE IF NOT EXISTS pace(source TEXT PRIMARY KEY, resume REAL)")
     # Count and locate failures without scanning every saved report on each page.
     db.execute("CREATE INDEX IF NOT EXISTS progress ON cells(state,partial,expires)")
+    db.execute("CREATE INDEX IF NOT EXISTS priced ON cells(id,expires) WHERE state='priced'")
     db.execute(
         "CREATE INDEX IF NOT EXISTS failures ON cells(blocked DESC,state='failed' DESC,id DESC) "
         "WHERE state='failed' OR partial=1"
@@ -637,6 +643,7 @@ def search_batch(
     cursor: int = 0,
     limit: int = 5,
     full: bool = False,
+    priced_only: bool = False,
     retry_cell: int | None = None,
     cancel: threading.Event | None = None,
     deadline_seconds: float | None = None,
@@ -648,16 +655,17 @@ def search_batch(
         raise ValueError("budget must be 0–31")
     if type(cursor) is not int or cursor < 0 or type(limit) is not int or not 1 <= limit <= 31:
         raise ValueError("cursor must be nonnegative and limit must be 1–31")
-    if type(full) is not bool:
-        raise ValueError("full must be a boolean")
+    if type(full) is not bool or type(priced_only) is not bool:
+        raise ValueError("full and priced_only must be booleans")
     if retry_cell is not None and (type(retry_cell) is not int or retry_cell < 0 or budget != 1):
         raise ValueError("retry_cell requires a nonnegative index and budget=1")
     grid = _Grid(spec, saved=batch_id is not None)
     plan = grid.plan(spec)
-    if batch_id is None and not (budget or cursor or full):
+    if batch_id is None and not (budget or cursor or full or priced_only):
         return plan
     if batch_id != plan["batch_id"]:
         raise ValueError("Pass the batch_id for this exact spec and version")
+    plan["priced_only"] = priced_only
     return _with_search_lock(lambda: _wave(grid, plan, budget, cursor, limit, full, retry_cell))
 
 
@@ -669,6 +677,7 @@ def search_batch_tool(
     cursor: int = 0,
     limit: int = 5,
     full: bool = False,
+    priced_only: bool = False,
     retry_cell: int | None = None,
     deadline_seconds: float | None = None,
 ) -> Mapping[str, object]:
@@ -679,6 +688,7 @@ def search_batch_tool(
         cursor=cursor,
         limit=limit,
         full=full,
+        priced_only=priced_only,
         retry_cell=retry_cell,
         deadline_seconds=deadline_seconds,
     )

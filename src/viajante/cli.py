@@ -2109,6 +2109,9 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--cursor", type=int, default=0, help="First allocated cell (zero-based)")
     batch.add_argument("--limit", type=int, default=5, help="Page size (1–31)")
     batch.add_argument("--full", action="store_true", help="Include complete reports in --save")
+    batch.add_argument(
+        "--priced-only", action="store_true", help="Page through unexpired quotes only"
+    )
     batch.add_argument("--retry-cell", type=int, help="Retry one failed, expired or uncertain cell")
     batch.add_argument("--deadline-seconds", type=float, help="Stop the wave at this time budget")
     _add_save_flag(batch)
@@ -2241,6 +2244,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     cursor=args.cursor,
                     limit=args.limit,
                     full=args.full,
+                    priced_only=args.priced_only,
                     retry_cell=args.retry_cell,
                     deadline_seconds=args.deadline_seconds,
                 )

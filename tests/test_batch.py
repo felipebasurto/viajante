@@ -277,3 +277,34 @@ class Waves(unittest.TestCase):
             self.wave(full=True)["cells"][0]["result"]["queries"][0]["offers"], [offer]
         )
         self.fetch.assert_called_once()
+
+    def test_priced_only_skips_gaps_and_expiry_without_hiding_failures(self):
+        priced = stamp_search(
+            dict(
+                currency="EUR",
+                queries=[dict(status="ok", query={}, offers=[dict(price=123)], raw_count=1)],
+            )
+        )
+        self.fetch.side_effect = (
+            [priced, response("markup_drift")]
+            + [response()] * 13
+            + [priced, *[response()] * 14, priced]
+        )
+        with patch("viajante.batch.time.time", return_value=1000):
+            self.wave(budget=1)
+        self.wave(budget=30)
+        pages = [self.wave(cursor=i) for i in range(0, 31, 5)]
+        expected = [c for p in pages for c in p["cells"] if c["state"] == "priced"]
+        short = self.wave(priced_only=True)
+        self.assertEqual([c["index"] for c in expected], [15, 30])
+        self.assertEqual([c["index"] for c in short["cells"]], [15, 30])
+        self.assertIsNone(short["next_cursor"])
+        self.assertEqual(short["progress"], pages[0]["progress"])
+        self.assertEqual(short["error_code"], "markup_drift")
+        first = self.wave(priced_only=True, limit=1)
+        self.assertEqual(first["next_cursor"], 30)
+        last = self.wave(priced_only=True, cursor=first["next_cursor"], full=True)
+        self.assertEqual(last["cells"][0]["result"], priced)
+        with patch("viajante.batch.time.time", return_value=4102444800):
+            self.assertEqual(self.wave(priced_only=True)["cells"], [])
+        self.assertEqual(self.fetch.call_count, 31)

@@ -649,6 +649,7 @@ def build_server():
         "cursor": StrictInt,
         "retry_cell": Optional[StrictInt],
         "full": StrictBool,
+        "priced_only": StrictBool,
         "adaptive_days": StrictInt,
         "remember_hours": Optional[StrictInt],
         "min_drop_percent": Optional[StrictFloat],
@@ -770,7 +771,8 @@ def build_server():
     def search_batch():
         """Pass spec alone to plan offline. Repeat that spec with batch_id and budget
         1–31 to shop a wave and save it locally. Zero budget reads only. Use cursor and
-        full=true to recover reports. Never auto-retry uncertain cells or a block.
+        full=true to recover reports. priced_only skips cells without fresh quotes.
+        Never auto-retry uncertain cells or a block.
         Check progress; expired quotes are historical."""
 
     @tool("Imported tariffs", lookup_tariffs_tool, network=False)
