@@ -23,6 +23,12 @@ _ROSTER = {"<date>": ["<person>"]}
 _PICK = {"evidence_id": "<offer.evidence.evidence_id>"}
 
 USES = {
+    "search_batch": Use(
+        "Plan or resume a large flight or stay grid.",
+        {"spec": {"origins": ["<origin>"], "destinations": ["<destination>"],
+                  "windows": [["<date>", "<last_date>"]], "nights": [0, 7]}},
+        ("search_flights", "search_hotels"),
+    ),
     "lookup_airports": Use("Resolve a city or IATA code to airports.", {"query": "<city>"}),
     "search_explore": Use(
         "Discover destinations when only the origin is known.",
@@ -164,6 +170,11 @@ USES = {
 
 # Other valid forms stay off the always-loaded tool list.
 _VARIANTS = {
+    "search_batch": {
+        "stay": {"spec": {"locations": ["<place>"], "currency": "<currency>",
+                          "windows": [["<date>", "<last_date>"]], "nights": [3],
+                          "parties": [{"adults": 2, "rooms": 1}]}},
+    },
     "search_flights": {
         "round_trip": {"routes": [_PAIR + ":<date>:<later_date>"], "trip": "rt"},
         "keep_date_with_calendar": {"routes": [_DAY], "nearby_days": 2},

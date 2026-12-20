@@ -1115,6 +1115,7 @@ class McpServerImportTests(unittest.TestCase):
             server.tools,
             [
                 "get_runtime_info",
+                "search_batch",
                 "search_flights",
                 "get_hotel_details",
                 "search_dates",
@@ -1171,7 +1172,7 @@ class McpServerImportTests(unittest.TestCase):
                     continue
                 signature = inspect.signature(function)
                 named = {param: object() for param in signature.parameters}
-                if name in {"get_hotel_details", "watch_price"}:
+                if name in {"get_hotel_details", "watch_price", "search_batch"}:
                     response = {"owned": True}
                     with patch(
                         "viajante.mcp_server.run_mcp_tool",

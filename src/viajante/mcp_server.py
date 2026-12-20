@@ -33,6 +33,7 @@ from typing import (
     get_type_hints,
 )
 
+from viajante.batch import search_batch_tool
 from viajante.control import SearchControl, active
 from viajante.envelope import (
     COMPLETENESS,
@@ -110,7 +111,7 @@ usage: viajante-mcp [--transport {{stdio,streamable-http}}] [--host HOST] [--por
 Install:  npx -y @viajante/mcp   (no Node: uvx --from 'viajante[mcp]' viajante-mcp)
 Checkout: uv sync --extra mcp && uv run viajante-mcp
 
-Tools: search_flights, get_hotel_details, search_dates, search_flex, search_explore,
+Tools: search_flights, search_batch, get_hotel_details, search_dates, search_flex, search_explore,
 search_hotels, search_hotel_rooms, search_trip, search_split_tickets, lookup_airports,
 search_hidden_city, compare_awards, lookup_transfers, validate_itinerary, recheck_offer,
 plan_stay_blocks, split_stay_costs, verify_answer, price_history, watch_price,
@@ -642,6 +643,10 @@ def build_server():
         "balances": Optional[list],
         "incremental": StrictBool,
         "query_budget": Optional[StrictInt],
+        "budget": StrictInt,
+        "cursor": StrictInt,
+        "retry_cell": Optional[StrictInt],
+        "full": StrictBool,
         "adaptive_days": StrictInt,
         "remember_hours": Optional[StrictInt],
         "min_drop_percent": Optional[StrictFloat],
@@ -752,6 +757,14 @@ def build_server():
     def get_runtime_info() -> dict:
         """Local. Check before relying on new parameters."""
         return _compact_result(stamp_local(dict(runtime_info())))
+
+    @tool("Flight or stay grid", search_batch_tool, network=True, writes=True,
+          search=lambda kwargs: bool(kwargs["budget"]))
+    def search_batch():
+        """Pass spec alone to plan offline. Repeat that spec with batch_id and budget
+        1–31 to shop a wave and save it locally. Zero budget reads only. Use cursor and
+        full=true to recover reports. Never auto-retry uncertain cells or a block.
+        Check progress; expired quotes are historical."""
 
     @tool("Search flights", search_flights_tool, network=True, ui_resource=APP_URI)
     def search_flights():

@@ -38,6 +38,10 @@
   },
   "tools": [
     {
+      "name": "search_batch",
+      "description": "Plan or resume a large flight or stay grid."
+    },
+    {
       "name": "search_flights",
       "description": "Get flight offers for named routes and travel dates."
     },

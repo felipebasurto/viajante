@@ -80,6 +80,7 @@ jobs:
                       tools = await session.list_tools()
                       names = {tool.name for tool in tools.tools}
                       expected = {
+                          "search_batch",
                           "search_flights",
                           "search_dates",
                           "search_flex",
@@ -108,7 +109,7 @@ jobs:
                       assert names == expected, names ^ expected
                       for tool in tools.tools:
                           assert tool.title and tool.annotations, tool.name
-                          writes = tool.name == "watch_price"
+                          writes = tool.name in {"watch_price", "search_batch"}
                           assert tool.annotations.read_only_hint is not writes, tool.name
                           assert tool.annotations.idempotent_hint is not writes, tool.name
                           assert tool.annotations.destructive_hint is False, tool.name

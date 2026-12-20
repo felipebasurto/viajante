@@ -91,6 +91,7 @@ PAST = (date.today() - timedelta(days=2)).isoformat()
 
 # Tools that ask a provider over the network. Everything else must work with sockets blocked.
 NETWORK_TOOLS = {
+    "search_batch",
     "search_flights",
     "search_dates",
     "search_flex",
@@ -105,7 +106,7 @@ NETWORK_TOOLS = {
     "watch_price",
 }
 # Tools that write to the local state directory: neither read-only nor idempotent.
-WRITING_TOOLS = {"watch_price"}
+WRITING_TOOLS = {"watch_price", "search_batch"}
 LOCAL_TOOLS = {
     "get_runtime_info",
     "combine_flights",
@@ -253,7 +254,7 @@ class ToolMetadataTests(_StateDir):
         # Reading a quote and listing watches both stay off the search worker.
         self.assertEqual(
             {n for n, kind in used if kind == "search"},
-            NETWORK_TOOLS - {"get_hotel_details", "watch_price"},
+            NETWORK_TOOLS - {"get_hotel_details", "watch_price", "search_batch"},
         )
 
         async def rates(session):
@@ -268,6 +269,21 @@ class ToolMetadataTests(_StateDir):
                 self.assertEqual(look.await_count, 0)
 
         _session_call(self.server, rates)
+
+    def test_batch_plans_locally_and_requires_matching_id_to_shop(self):
+        async def calls(session):
+            spec = dict(origins=["JFK"], destinations=["NRT"], nights=[0, 7],
+                        windows=[[FUTURE, FUTURE]])
+            with patch("viajante.batch._shop", side_effect=AssertionError) as shop:
+                result = await session.call_tool("search_batch", {"spec": spec})
+                self.assertFalse(result.is_error, result.content)
+                self.assertEqual(result.structured_content["valid"], 2)
+                for bad in ({"budget": 1}, {"budget": True}, {"batch_id": "wrong", "budget": 1}):
+                    result = await session.call_tool("search_batch", {"spec": spec, **bad})
+                    self.assertTrue(result.is_error)
+                shop.assert_not_called()
+
+        _session_call(self.server, calls)
 
     def test_local_tools_run_with_the_network_blocked(self) -> None:
         def refuse(*_a: object, **_k: object) -> None:

@@ -113,7 +113,25 @@ def _nested(name: str, props: dict) -> None:
         _value(props["balances"])["items"] = _object(
             _fields(string="program", integer="balance"), "program balance"
         )
-    if name == "combine_flights":
+    if name == "search_batch":
+        fields = _fields(string="currency", object="filters")
+        for key in ("origins", "destinations", "locations", "providers"):
+            fields[key] = {"type": "array", "items": {"type": "string"}, "minItems": 1}
+        fields["providers"]["items"]["enum"] = list(get_args(HotelSourceName))
+        fields["windows"] = {"type": "array", "items": {
+            "type": "array", "minItems": 2, "maxItems": 2,
+            "items": {"type": "string", "format": "date"}}}
+        fields["nights"] = {"type": "array", "items": {
+            "type": "integer", "minimum": 0, "maximum": 365}}
+        fields["parties"] = {"type": "array", "items": _object(
+            _fields(integer="adults rooms"), "adults")}
+        props["spec"].update(_object(fields, "windows nights"), oneOf=[
+            {"required": ["origins", "destinations"]}, {"required": ["locations", "currency"]}])
+        props["budget"].update(minimum=0, maximum=31)
+        props["limit"].update(minimum=1, maximum=31)
+        props["cursor"]["minimum"] = 0
+        props["retry_cell"]["description"] = "Retry one failed, expired or uncertain cell."
+    elif name == "combine_flights":
         item = _object(_fields(string="result_id", integer="query_index"), "result_id")
         item["properties"]["query_index"].update(minimum=0, description="Required for batches.")
         props["legs"].update(minItems=2, maxItems=combinations.MAX_LEGS, items=item)

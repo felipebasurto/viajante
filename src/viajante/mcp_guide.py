@@ -17,7 +17,8 @@ Also search_split_tickets for opt-in split quotes, combine_flights for existing 
 Separate tickets are unprotected. With offer.evidence.evidence_id, validate_itinerary
 checks constraints offline and recheck_offer refreshes a fare. check_failed proves nothing.
 Read price trends from the local observation log. get_travel_memory reads past offers.
-watch_price with a name shops and writes. Never loop searches.
+Named watch_price writes. search_batch plans offline; budget>0 shops and saves.
+Never loop searches.
 
 Read the envelope first except on lookup_airports. Check status, completeness,
 empty_reason and notes.
@@ -53,6 +54,20 @@ for an argument template, filters and alternatives. Avoid running two tools for 
 """
     + tool_index()
     + r"""
+
+## Large grids
+
+Use search_batch with a spec: individual airport origins and destinations, or hotel
+locations and currency. windows are inclusive [start,end] pairs. nights=0 in the
+list means one-way, positive lengths are packaged returns or stays. parties contain
+adults and, for hotels only, rooms. providers defaults to ["google"]. Pass supported
+search filters under filters. Read counts first. Repeat the identical spec with its
+batch_id and a positive budget (1–31 logical cells) only when asked to search.
+This writes local checkpoints. Use budget=0 with the ID to read, next_cursor as
+cursor and full=true for original reports. No new evidence ledger IDs on replay.
+Check progress and cell state. An uncertain request may have been sent. Use
+retry_cell with budget=1 only on explicit request and never during a cooldown.
+Expired quotes are historical; failures and unsearched cells prove no absence.
 
 ## Install
 
