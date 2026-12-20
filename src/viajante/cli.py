@@ -32,6 +32,7 @@ from viajante.cli_report import (
     _print_split_report,
     _print_trip_total,
 )
+from viajante.comparison import compare_quotes
 from viajante.dates import (
     MAX_DATE_WINDOW_DAYS,
     MAX_FLEX_DAYS,
@@ -2080,6 +2081,12 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_proxy_flag(recheck)
     _add_save_flag(recheck)
 
+    compare = sub.add_parser("compare", help="Compare caller-supplied quotes locally")
+    compare.add_argument("quotes", help="JSON array of quotes with IDs, scope and terms")
+    compare.add_argument("--reference", required=True, help="Quote ID for price differences")
+    compare.add_argument("--combine-with", help="Compatible stay or package ID to add")
+    _add_save_flag(compare)
+
     tariffs = sub.add_parser("tariffs", help="Read a local rate sheet, not live availability",
                              epilog="  ".join(f"{k}: {v}" for k, v in CATALOGS.items()))
     tariffs.add_argument("catalog", choices=CATALOGS)
@@ -2161,6 +2168,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if code == 0 else 1
 
     try:
+        if args.cmd == "compare":
+            try:
+                comparison = compare_quotes(
+                    json.loads(args.quotes),
+                    reference=args.reference,
+                    combine_with=args.combine_with,
+                )
+                if args.save:
+                    write_json_atomic(comparison, Path(args.save))
+            except (ValueError, OSError) as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            print("ID  Provider  Total  Currency  Basis  Δ vs", args.reference, " Δ%  Frontier")
+            for row in comparison["cells"]:
+                q = row["quote"]
+                print(q["id"], q["provider"], row["total"], q["currency"], q["basis"],
+                      row["delta"], row["delta_pct"], row["non_dominated"],
+                      ",".join(row["unverified"]))
+            if combined := comparison["combined"]:
+                print("Combined", combined["total"], combined["currency"])
+            return 0
         if args.cmd == "tariffs":
             try:
                 report = lookup_tariffs(args.catalog, route=args.route,
