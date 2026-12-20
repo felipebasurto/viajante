@@ -3,6 +3,7 @@ import unittest
 from datetime import date, timedelta
 
 from viajante.comparison import search_tradeoffs
+from viajante.journeys import meet_in_the_middle
 
 DAY = date(*_isolate.FROZEN_TODAY) + timedelta(days=83)
 START = DAY.isoformat()
@@ -71,3 +72,38 @@ class Tradeoffs(unittest.TestCase):
         self.assertEqual([r["id"] for r in result["changes"]], ["T"])
         with self.assertRaises(ValueError):
             search_tradeoffs(rows, reference="S", preference="currency")
+
+
+def meeting():
+    a = dict(FLIGHT, group="g1", arrive_at=START + "T18:00+08:00", leave_at=END + "T10:00+08:00")
+    b = dict(a, id="B", origin="SYD", group="g2", amount=500, arrive_at=START + "T12:00Z")
+    return dict(
+        groups={"g1": ["Ari"], "g2": ["Lee"]},
+        currency="SGD",
+        minor_digits=2,
+        packages=[a, b, dict(b, id="C", amount=499, arrive_at=START + "T22:00+08:00")],
+        stays=[STAY, dict(STAY, id="low", priced_rooms=None, amount=20)],
+    )
+
+
+class Meeting(unittest.TestCase):
+    def test_exact_shares_and_overlap(self):
+        result = meet_in_the_middle(meeting(), objective="common_hours")
+        first, second = result["options"]
+        self.assertEqual(first["common_hours"], 38)
+        self.assertEqual(first["per_person"], {"Ari": 450.01, "Lee": 550})
+        self.assertEqual(first["total"], 1000.01)
+        self.assertEqual(second["max_per_person"], 549)
+        self.assertEqual(meet_in_the_middle(meeting())["options"][0], second)
+        self.assertEqual(len(meet_in_the_middle(meeting(), min_common_hours=37)["options"]), 1)
+        self.assertIn("low", result["excluded"])
+
+    def test_stay_must_fit_everyone(self):
+        for change in (dict(currency="JPY"), dict(date=END), dict(adults=1, priced_adults=1)):
+            self.assertFalse(
+                meet_in_the_middle(dict(meeting(), stays=[dict(STAY, **change)]))["options"]
+            )
+        with self.assertRaises(ValueError):
+            meet_in_the_middle(dict(meeting(), groups={"g1": ["Ari"], "g2": ["Ari"]}))
+        with self.assertRaises(ValueError):
+            meet_in_the_middle(dict(meeting(), minor_digits=0))
