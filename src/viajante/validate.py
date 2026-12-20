@@ -432,29 +432,32 @@ def _segment_airport_check(
 def _operator_check(
     segments: Optional[Sequence[Mapping[str, object]]],
 ) -> ConstraintCheck:
-    if segments is None:
+    if not segments:
         return _status(
             "no_consecutive_same_operator",
             "unknown",
             "individual segment operators are missing",
         )
-    operators: list[str] = []
+    previous = ""
+    unknown = False
     for segment in segments:
-        airline = segment.get("airline")
-        if not isinstance(airline, str) or not airline.strip():
-            return _status(
-                "no_consecutive_same_operator",
-                "unknown",
-                "a segment operator is missing",
-            )
-        operators.append(airline.strip().casefold())
-    for left, right in zip(operators, operators[1:], strict=False):
-        if left == right:
+        value = segment.get("operated_by", segment.get("airline"))
+        operator = " ".join(value.casefold().split()) if isinstance(value, str) else ""
+        if operator and operator == previous:
             return _status(
                 "no_consecutive_same_operator",
                 "fail",
                 "adjacent segments use the same operator",
             )
+        # A different brand suffix does not prove a different operating carrier.
+        unknown |= not operator or " as " in operator or " for " in operator
+        previous = operator
+    if unknown:
+        return _status(
+            "no_consecutive_same_operator",
+            "unknown",
+            "a segment operator is missing or not directly comparable",
+        )
     return _status(
         "no_consecutive_same_operator",
         "pass",

@@ -130,6 +130,29 @@ class ValidateItineraryTests(unittest.TestCase):
         self.assertFalse(report.feasible)
         self.assertEqual(_status(report, "no_consecutive_same_operator"), "fail")
 
+    def test_codeshares_compare_operating_evidence_not_the_seller(self) -> None:
+        constraint = "no_consecutive_same_operator"
+        for seller, operator, second, expected in (
+            ("Other", "Regional", " regional ", "fail"),
+            ("Example Air", "Regional", "Local", "pass"),
+            ("Other", "Regional as Example Air", "Regional as Other", "unknown"),
+            ("Other", "Regional", "", "unknown"),
+        ):
+            with self.subTest(operator=operator, second=second):
+                row = _row(
+                    "JFK",
+                    "LHR",
+                    datetime(*_isolate.FROZEN_TODAY).date().isoformat(),
+                    evidence_id="codeshare",
+                    segments=[
+                        dict(_segment("JFK", "BOS"), operated_by=operator),
+                        dict(_segment("BOS", "LHR", airline=seller), operated_by=second),
+                    ],
+                    stops_count=1,
+                )
+                report = validate_itinerary([row], {constraint: True}, currency="USD")
+                self.assertEqual(_status(report, constraint), expected)
+
     def test_travel_window_rejects_proxy_date(self) -> None:
         row = _row(
             "JFK",

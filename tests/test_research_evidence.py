@@ -84,6 +84,12 @@ class ResearchEvidence(unittest.TestCase):
         self.assertNotEqual(a.journey_id, c.journey_id)
         self.assertIsNone(d.journey_id)
 
+    def test_operating_text_is_evidence_even_without_marketing_airline(self):
+        segment = RawSegment(operated_by="Regional")
+        self.assertEqual(_offer(100, [segment]).completeness.segment_operators, "known")
+        silent = replace(segment, operated_by="  ", airline="Example Air")
+        self.assertEqual(_offer(100, [silent]).completeness.segment_operators, "unknown")
+
     def test_ski_grid_filters_actual_occupancy_and_radius_without_claiming_access(self):
         day = str(date(*_isolate.FROZEN_TODAY) + timedelta(days=80))
         # Arbitrary test points, not coordinates for any real resort or lift.

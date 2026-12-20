@@ -458,7 +458,13 @@ def _offer_completeness(
             segments_complete
             and all(segment.origin and segment.destination for segment in segments)
         ),
-        segment_operators=known(segments_complete and all(segment.airline for segment in segments)),
+        segment_operators=known(
+            segments_complete
+            and all(
+                (s.operated_by if s.operated_by is not None else s.airline or "").strip()
+                for s in segments
+            )
+        ),
         flight_numbers=known(
             segments_complete and all(segment.flight_number for segment in segments)
         ),

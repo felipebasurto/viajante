@@ -1244,7 +1244,10 @@ Flight segments may include `arrival_date`, `departure_timezone` and
 `arrival_timezone`. Google's page also returns, per segment, `operated_by` (the
 operating carrier's own text, such as "Republic Airways as American Eagle", present only
 when it differs from the marketing carrier) and `duration_minutes` (the segment alone,
-layovers excluded). Detail cards carry neither. Missing facts remain absent; completeness reports
+layovers excluded). Detail cards carry neither. `no_consecutive_same_operator` uses
+`operated_by` when present, otherwise the segment airline. Different branding
+qualifiers such as “as” or “for” do not prove different operators.
+Missing facts remain absent; completeness reports
 `segment_dates` and `segment_timezones` as known or unknown. To validate
 selected rows locally:
 
