@@ -5,7 +5,7 @@ Public names load on first access, so importing one submodule (for example
 supported surface: the callables below, plus the report and query types. Other
 modules are internal.
 
-Callables: ``get_flights``, ``search_flights``, ``search_dates``, ``search_flex``,
+Callables: ``search_batch``, ``get_flights``, ``search_flights``, ``search_dates``, ``search_flex``,
 ``search_explore``, ``search_hotels``, ``search_trip``, ``search_hidden_city``,
 ``get_hotel_details``, ``lookup_airports``, ``validate_itinerary``,
 ``compare_award``, ``load_award_offer``, ``transfer_paths``.
@@ -63,6 +63,7 @@ _EXPORTS: dict[str, str] = {
     "load_award_offer": "viajante.points",
     "transfer_paths": "viajante.points",
     "get_flights": "viajante.flights",
+    "search_batch": "viajante.batch",
     "search_flights": "viajante.flights",
     "search_dates": "viajante.dates",
     "search_flex": "viajante.dates",

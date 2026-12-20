@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import traceback
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence, Tuple, get_args
 
 from viajante.airports import is_known_iata, metro_members, parse_exclude_regions
+from viajante.batch import search_batch
 from viajante.bench import run_bench
 from viajante.carriers import parse_airline_codes, parse_alliances
 from viajante.cli_report import (
@@ -2077,6 +2079,11 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_proxy_flag(recheck)
     _add_save_flag(recheck)
 
+    batch = sub.add_parser("batch", help="Plan a flight or stay grid offline")
+    batch.add_argument("spec", help="JSON object with origins and destinations or locations, "
+                       "windows [[start,end]], nights, parties, filters, providers and currency")
+    _add_save_flag(batch)
+
     airports = sub.add_parser(
         "airports",
         help="Offline IATA airport lookup",
@@ -2138,6 +2145,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if code == 0 else 1
 
     try:
+        if args.cmd == "batch":
+            try:
+                result = search_batch(json.loads(args.spec))
+                if args.save:
+                    write_json_atomic(result, Path(args.save))
+            except (ValueError, OSError) as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            requests = result["requests"]
+            print(result["batch_id"])
+            print(f"{result['valid']} valid  {result['duplicates']} duplicates  "
+                  f"{result['discarded']} discarded  {requests['min']}–{requests['max']} pages")
+            return 0
         if args.cmd == "flights":
             return _run_flights(args)
         if args.cmd == "hotels":
