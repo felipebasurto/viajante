@@ -263,14 +263,26 @@ class Waves(unittest.TestCase):
             duration_hours=9,
             stops_count=1,
             price=123,
+            carry_on=1,
+            needs_bag_verify=True,
             evidence={"source": "google_flights", "evidence_id": "gf_test"},
         )
         self.fetch.return_value = stamp_search(
-            dict(currency="EUR", queries=[dict(status="ok", query={}, offers=[offer], raw_count=1)])
+            dict(
+                currency="EUR",
+                queries=[
+                    dict(status="ok", query={"cabin": "business"}, offers=[offer], raw_count=1)
+                ],
+            )
         )
         cell = self.wave(budget=1)["cells"][0]
         self.assertEqual(cell["provider"], "google_flights")
+        self.assertEqual(cell["requested_cabin"], "business")
+        self.assertIsNone(cell["price_basis"])
         short = cell["offers"][0]
+        self.assertTrue(short["needs_bag_verify"])
+        self.assertEqual(short["carry_on"], 1)
+        self.assertNotIn("checked_bags", short)
         self.assertEqual((short["duration_hours"], short["stops_count"]), (9, 1))
         self.assertEqual(short["evidence_id"], "gf_test")
         self.assertEqual(

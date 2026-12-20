@@ -506,6 +506,9 @@ To retrieve failed or historical cells, omit that flag. Use
 `batch_id` + index + offer position within the retrieved report, not a hotel
 selection ID from another process. For packaged flights, timings and stops
 in the short view describe the outbound; check both legs in the full report.
+`requested_cabin` is the query, not proof of the cabin on every segment.
+`connections[].connection_minutes` is elapsed UTC time between two known
+instants. It includes any airport transfer and is not a safe-connection margin.
 
 Check `progress`, `stopped` and `completeness` before using prices. A recorded
 cooldown can stop a wave before any work. Never loop or bypass it. Cancel the

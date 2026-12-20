@@ -354,6 +354,9 @@ def _page(
             )
             if not grid.hotel:
                 cell["provider"] = "google_flights"
+                cell["requested_cabin"] = next(
+                    (q["query"].get("cabin") for q in result["queries"] if q.get("query")), None
+                )
                 cell["price_scope"] = "package" if cell["params"]["trip"] == "rt" else "one_way"
                 cell["timing_scope"] = "outbound"
             else:
@@ -387,7 +390,15 @@ def _page(
                             "arrival",
                             "duration_hours",
                             "stops_count",
+                            "carry_on",
+                            "checked_bags",
+                            "needs_bag_verify",
                             "priced_adults",
+                            "lodging_kind",
+                            "beds",
+                            "bedrooms",
+                            "sleeps",
+                            "rating_score",
                             "cancellation_evidence",
                             "card_terms",
                             "distance_km",
