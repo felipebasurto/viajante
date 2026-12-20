@@ -8,7 +8,7 @@ from unittest.mock import patch
 from test_batch import response
 from viajante.control import SearchCancelled
 from viajante.envelope import stamp_search
-from viajante.research import research_optimizer
+from viajante.research import research_optimizer, search_anywhere
 
 DAY = date(*_isolate.FROZEN_TODAY) + timedelta(days=90)
 SPEC = dict(
@@ -117,3 +117,98 @@ class Research(unittest.TestCase):
         with self.assertRaises(ValueError):
             research_optimizer(SPEC, budget=1)
         self.shop.assert_not_called()
+
+
+class Anywhere(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state = patch.dict(os.environ, VIAJANTE_STATE_DIR=tmp.name)
+        state.start()
+        self.addCleanup(state.stop)
+        self.spec = dict(
+            SPEC,
+            destinations=["NRT"],
+            windows=[[str(DAY)] * 2],
+            nights=[5],
+            currency="USD",
+            total_cap=800,
+            parties=[{"adults": 2}],
+        )
+        self.key = search_anywhere(self.spec)["batch_id"]
+        self.flight = priced(500, partial=True)
+        self.flight["queries"][0]["offers"][0]["legs"] = [
+            {
+                "segments": [
+                    dict(
+                        origin="JFK",
+                        destination="NRT",
+                        departure_date=str(DAY),
+                        arrival_date=str(DAY + timedelta(days=1)),
+                    )
+                ]
+            },
+            {
+                "segments": [
+                    dict(
+                        origin="NRT", destination="JFK", departure_date=str(DAY + timedelta(days=5))
+                    )
+                ]
+            },
+        ]
+        self.hotel = stamp_search(
+            dict(
+                currency="USD",
+                price_basis="total_stay",
+                queries=[
+                    dict(
+                        status="ok",
+                        query={},
+                        raw_count=3,
+                        offers=[
+                            dict(title="A", total_price=100, priced_adults=1),
+                            dict(title="B", total_price=300, priced_adults=2),
+                            dict(title="C", total_price=350, priced_adults=2),
+                        ],
+                    )
+                ],
+            )
+        )
+
+    @patch("viajante.batch._shop")
+    def test_arrival_night_budget_and_occupancy(self, shop):
+        shop.side_effect = [self.flight, self.hotel]
+        first = search_anywhere(self.spec, batch_id=self.key, budget=1)
+        self.assertEqual(first["pending_stays"], 1)
+        second = search_anywhere(self.spec, batch_id=self.key, budget=4)
+        self.assertEqual(shop.call_count, 2)
+        self.assertEqual(second["cells"][1]["params"]["check_in"], str(DAY + timedelta(days=1)))
+        self.assertEqual(second["cells"][1]["params"]["adults"], 2)
+        self.assertEqual([t["quoted_total"] for t in second["trips"]], [800])
+        self.assertIsNone(second["trips"][0]["final_total"])
+        self.assertEqual(search_anywhere(self.spec, batch_id=self.key)["trips"], second["trips"])
+        with patch("viajante.batch.time.time", return_value=4102444800):
+            self.assertFalse(search_anywhere(self.spec, batch_id=self.key)["trips"])
+
+    @patch("viajante.batch._shop")
+    def test_no_speculative_stay(self, shop):
+        shop.return_value = priced(100)
+        result = search_anywhere(self.spec, batch_id=self.key, budget=4)
+        self.assertEqual(shop.call_count, 1)
+        self.assertFalse(result["trips"])
+        self.assertEqual(result["completeness"], "partial")
+
+    def test_open_country_and_filters(self):
+        spec = dict(self.spec, countries=["JP", "BR", "ZA"])
+        del spec["destinations"]
+        plan = search_anywhere(spec)
+        self.assertTrue({"NRT", "GRU", "JNB"} <= set(plan["destinations"]))
+        for change in (
+            dict(nights=[0]),
+            dict(currency=None),
+            dict(rooms=False),
+            dict(total_cap=-1),
+            dict(hotel_filters={"bags": 1}),
+        ):
+            with self.assertRaises(ValueError):
+                search_anywhere(dict(self.spec, **change))

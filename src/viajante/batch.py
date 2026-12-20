@@ -567,7 +567,7 @@ def _run(
     used = 0
     stopped = None
     for i in range(start, start + budget + 31):
-        if used == budget or i >= grid.valid:
+        if used == budget or (i >= grid.valid and not (schedule and schedule.pending())):
             break
         params = schedule.pick(i) if schedule else grid.cell(i)
         day = params["check_in"] if "location" in params else params["routes"][0].split(":")[1]
