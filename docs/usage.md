@@ -525,6 +525,88 @@ If a date passes before its turn, a wave marks up to 31 such cells
 and keep coverage partial. Changed specs, schemas or package versions do not
 reuse a checkpoint. Keep local state private; checkpoints are not auto-deleted.
 
+### Adaptive flights and trip budgets
+
+`research_optimizer` and `search_anywhere` use the same two-step contract as
+`search_batch`: plan offline, then pass the exact input and `batch_id` with a
+positive `budget` to shop. Python and MCP use the same names and arguments.
+The CLI takes the first object as JSON. These commands **only plan**:
+
+```sh
+grid='{"origins":["SIN"],"destinations":["NRT","SYD","ICN"],"windows":[["2027-05-01","2027-05-31"]],"nights":[7],"max_queries":12}'
+viajante research-optimizer "$grid" --save plan.json
+world='{"origins":["GRU"],"countries":["*"],"windows":[["2027-05-10","2027-05-16"]],"nights":[5],"parties":[{"adults":2}],"rooms":1,"total_cap":5000,"currency":"BRL","max_queries":8}'
+viajante search-anywhere "$world" --save worldwide.json
+```
+
+Use one origin, one flight party and one length. `max_queries` (default 100,
+range 1–100) caps the **whole plan**, including rechecks and stays. A query
+is not an HTTP request. `--budget 2 --batch-id ID` spends at most two more.
+Read without spending with `--batch-id ID --cursor 0 --full --save page.json`.
+`limit` (1–31) controls page and shortlist size. `cursor` indexes execution
+order; `grid_index` identifies a flight in the original product. Inspect
+`progress`, `remaining_budget`, `stopped` and per-cell errors. Failed, uncertain
+and expired cells do not get automatically resubmitted. Use a new plan for
+another scope. Respect cooldowns.
+
+- `research_optimizer(research=...)` seeds destinations in order, then mixes
+  adjacent dates around low observed prices with broader sampling. `finalists`
+  points to cell and offer indices. This is not an exhaustive minimum. On
+  explicit request, `recheck=0, budget=1` (`--recheck 0 --budget 1`) refreshes
+  cell 0. A delta requires the same journey ID. Full output retains the prior
+  report. No match does not establish that a flight is gone.
+- `search_anywhere(anywhere=...)` requires a positive length, a group `total_cap`
+  and `currency`. Use destinations, `countries` (1–32 two-letter codes), or
+  `countries:["*"]` for the worldwide airport catalogue. Country pages interleave
+  airports from each country. `catalog_size` counts airports with a city, not
+  scheduled services. Pass `next_airport_cursor` as `airport_cursor` to plan the
+  next 512 or fewer airports **under a separate budget**. Check the candidate
+  list before shopping. `valid` counts flight cells on this page. Progress also
+  includes `stay_queries` allocated so far. Each qualifying package can trigger
+  Google Hotels for the destination city and country, from local arrival to
+  return departure, with the same adults, `rooms` and `hotel_filters`. Identical
+  stays are shopped once. Check `pending_stays` and `missing_stay_dates`.
+  `trips` contains derived sums of the returned package and stay prices below
+  or at the cap. `trip_count` is before truncation. `final_total` is unknown;
+  confirm fees, room occupancy, location and cancellation. Use the cell and
+  offer indices to retrieve both original reports. No one-way sums or FX.
+
+### Local joins
+
+These three tools read supplied data, not the ledger or live inventory. Get
+an input template with `get_guide(topic="door_to_door")` or either other tool
+name. Use only established terms; the templates show shape, not evidence.
+CLI spelling replaces underscores with hyphens. Use `--save` for full JSON.
+
+- `search_tradeoffs(alternatives, reference="a", preference="stops")` uses the
+  [quote fields below](#local-price-arithmetic) and holds the provider and
+  other recorded preferences fixed. Vary `date`, `nights`, `refund`, `cabin`,
+  `stops` or `distance_km`. Name flight stops; a distance requires a common
+  `point` label and straight-line km. `changes` shows observed deltas, not
+  causal effects. `excluded` identifies rows lacking a controlled comparison.
+- `meet_in_the_middle(meeting, objective="max_per_person", min_common_hours=12)`
+  takes `groups` (2–12 group IDs mapped to lists of unique person IDs),
+  `currency`, `minor_digits` (0–4, e.g. 0 for JPY), `packages` and `stays`.
+  Add `group`, `arrive_at` and `leave_at` to each package quote. Use ISO times
+  with offsets. Package `date` is outbound departure; `nights` is the interval
+  to the return departure. All groups must have the same destination airport
+  and local stay dates. Elapsed overlap includes transfers. Flight cost is split
+  within each group and lodging across all occupants, with deterministic
+  remainder allocation. Order by `total`, `max_per_person` or `common_hours`.
+- `door_to_door(journey, min_connection_minutes=60)` takes `origin`,
+  `destination`, `currency`, `adults` and `legs`. Each leg needs a unique `id`,
+  `provider`, `mode` (flight, train, metro, bus, ferry, taxi, car or transfer),
+  exact `origin` and `destination` labels (IATA for flights), `depart_at` and
+  `arrive_at` with offsets, and the group price fields below. Use explicit
+  legs for station or airport changes. Independent connections are unprotected.
+  Elapsed time includes waits. A margin is not proof that a transfer is feasible.
+
+Both joins require `basis:"group"`, `amount`, `currency`, `adults`,
+`priced_adults`, `taxes_included:true`, explicit `extra_fees` and, for stays,
+`rooms` and `priced_rooms`. Up to 256 rows per input list. Narrow requests
+above 50,000 meeting combinations or route extensions. `limit` defaults to 10
+(1–100); `matched` counts before truncation.
+
 ### Local price arithmetic
 
 `viajante compare "$quotes" --reference a`, Python
@@ -1175,12 +1257,12 @@ those signatures into the client schema.
 
 ### MCP client compatibility
 
-- **Annotations and titles.** All 27 tools carry a title and annotations
+- **Annotations and titles.** All 32 tools carry a title and annotations
   (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`),
-  except `watch_price` and `search_batch`, which can write local state:
+  except `watch_price`, `search_batch`, `research_optimizer` and `search_anywhere`, which can write local state:
   `readOnlyHint: false`, `idempotentHint: false`,
   `destructiveHint: false`. `openWorldHint` is `true` for the tools that ask a
-  provider (`search_batch`, `search_flights`, `search_dates`, `search_flex`, `search_explore`,
+  provider (`search_batch`, `research_optimizer`, `search_anywhere`, `search_flights`, `search_dates`, `search_flex`, `search_explore`,
   `search_hotels`, `search_hotel_rooms`, `search_trip`, `search_split_tickets`,
   `search_hidden_city`, `recheck_offer`, `watch_price`, `get_hotel_details`)
   and `false` for the local ones. `get_hotel_details` with `room_rates` false

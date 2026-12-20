@@ -46,13 +46,18 @@ One library, three ways in:
 
 | Surface | Entry | Notes |
 | --- | --- | --- |
-| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 27 tools. |
+| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 32 tools. |
 | CLI | `viajante <cmd>` → `cli.py` | Same searches, human tables, `--save` JSON. |
 | Library | names in `viajante.__all__`, including `get_flights` | `search_hotels` defaults to Booking. `search_hotel_rooms` and `search_split_tickets` are not package-level imports. |
 
 | MCP tool | CLI | What it is |
 | --- | --- | --- |
 | `search_flights` | `flights` | Shop one or more routes (one-way, packaged RT, multi-city). |
+| `research_optimizer` | `research-optimizer` | Adaptive flight grid with a cumulative query cap. |
+| `search_anywhere` | `search-anywhere` | Return packages and matching local stays. |
+| `search_tradeoffs` | `search-tradeoffs` | Local single-preference deltas. |
+| `meet_in_the_middle` | `meet-in-the-middle` | Shared nights, costs and overlap. |
+| `door_to_door` | `door-to-door` | Local timed transport joins. |
 | `search_batch` | `batch` | Local plan, saved pages and explicitly budgeted waves. |
 | `lookup_tariffs` | `tariffs` | Read imported GSA and Banff rate sheets. MCP cannot import files. |
 | `compare_quotes` | `compare` | Local arithmetic on caller data; no ledger writes. |
@@ -102,6 +107,13 @@ expiry affects current coverage, not retrieval. Full reports are stored
 locally, not copied to the live evidence ledger. See
 [research grids](usage.md#research-grids-and-local-comparisons).
 
+`research.py` adds an agenda to separate, versioned grid checkpoints. A
+reservation stores the original grid index or derived stay parameters and
+charges the logical query in the same transaction as the uncertain marker.
+Only fresh prices steer new work. Reopening a plan rebuilds the shortlist
+from at most 100 charged queries. Country catalogue pages are independent
+plans. The flight and stay components keep separate evidence and expiry.
+
 Opt-in `incremental` flight and hotel searches attach an opaque ID and a
 digest of the replay key to that same snapshot. A `since_result` call must
 match both the tool and the digest before any provider work. An unchanged
@@ -142,7 +154,7 @@ domain logic as full inputs. Validation echoes the short selector. References
 cannot override any fields or load data from historical watch snapshots.
 
 `mcp_server.py` sets `openWorldHint` on tools that can contact a provider.
-`watch_price` and `search_batch` can write. The no-argument watch listing and the default
+`watch_price`, `search_batch`, `research_optimizer` and `search_anywhere` can write. The no-argument watch listing and the default
 `get_hotel_details` read run locally during other searches.
 `mcp_errors.py` turns a handler `ValueError` into the
 JSON error body (`invalid_parameter` with an inferred `field`, or

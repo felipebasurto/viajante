@@ -86,6 +86,12 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   the original stay. A quote whose provider does not echo adults, rooms, and
   dates comes back partial. A read does not evict stored searches.
 - search_trip: flights then hotels. Same currency. Default hotel source google.
+- research_optimizer: distribute up to 100 logical flight queries across waves.
+- search_anywhere: quoted package plus stay under an explicit group cap. Use
+  destinations or countries (["*"] worldwide). Plan before spending budget.
+- search_tradeoffs: local price differences for one changed preference.
+- meet_in_the_middle: local group costs and overlapping hours.
+- door_to_door: join timed group quotes locally, without implicit transfers.
 - search_batch: plan a flight or stay grid locally. Only a positive budget
   and exact batch_id shop new cells. Read with budget=0, cursor and full=true.
   Never retry uncertain cells implicitly. Expired cells are historical only.
@@ -147,8 +153,8 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   with known inputs. An error.suggested_tool is a hint. No automatic retry.
 
 One search at a time in the MCP process. Every tool has a title and annotations;
-open-world for the search tools, `recheck_offer`, `watch_price`, and `get_hotel_details`
-(`room_rates` false still runs during a search). `watch_price` and `search_batch`
+open-world for provider searches (not search_tradeoffs), research_optimizer, `recheck_offer`, `watch_price`, and `get_hotel_details`
+(`room_rates` false still runs during a search). `watch_price`, `search_batch`, `research_optimizer` and `search_anywhere`
 can write local state. Bad input fails the call with
 JSON text `{"error": {"code": "invalid_parameter", "field": ..., "message": ...}}`
 after the SDK's exact `Error executing tool <name>: ` prefix (`field` null when not provable). Needs `mcp>=2.3.0`.

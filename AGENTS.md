@@ -35,7 +35,8 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 - CLI (`viajante <cmd> --help`): `flights` (`--split-tickets`), `dates`, `flex`,
   `explore`, `airports`, `hotels`, `hotel-rooms`, `trip`, `hidden-city`,
   `awards`, `points`, `recheck-offer`, `history`, `watch`, `batch`, `compare`,
-  `tariffs`, `bench`, `feedback`.
+  `tariffs`, `research-optimizer`, `search-anywhere`, `search-tradeoffs`,
+  `meet-in-the-middle`, `door-to-door`, `bench`, `feedback`.
 - MCP (stdio, or opt-in loopback Streamable HTTP): `search_flights`,
   `search_dates`, `search_flex`, `search_trip`, `search_explore`,
   `lookup_airports`, `search_hotels`, `search_hotel_rooms`, `get_hotel_details`,
@@ -43,11 +44,12 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
   `lookup_transfers`, `validate_itinerary`, `recheck_offer`, `plan_stay_blocks`,
   `split_stay_costs`, `verify_answer`, `price_history`, `watch_price`,
   `combine_flights`, `get_travel_memory`, `get_runtime_info`, `get_guide`,
-  `search_batch`, `compare_quotes`, `lookup_tariffs`. Signatures: `src/viajante/mcp_handlers.py`,
-  `batch.py`, `comparison.py`, `tariffs.py` (derived into the client schema by `mcp_server.py`).
+  `search_batch`, `compare_quotes`, `lookup_tariffs`, `research_optimizer`, `search_anywhere`,
+  `search_tradeoffs`, `meet_in_the_middle`, `door_to_door`. Signatures: `src/viajante/mcp_handlers.py`,
+  `batch.py`, `comparison.py`, `research.py`, `journeys.py`, `tariffs.py` (derived into the client schema by `mcp_server.py`).
 - Library: `get_flights` (a route spec or trip objects; turning prose into a
   route is the caller's job), the `search_*` functions, `get_hotel_details`,
-  `compare_quotes`, `lookup_tariffs`, and
+  `research_optimizer`, `meet_in_the_middle`, `door_to_door`, `compare_quotes`, `lookup_tariffs`, and
   `validate_itinerary`.
 - `proxy` (CLI `--proxy`, MCP `proxy`) applies to flights, dates, flex, explore.
 - A skill's CLI sketch is not argparse. If a flag in a skill is missing from
@@ -268,6 +270,10 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 
 ## MCP control
 
+- `research_optimizer` and `search_anywhere` share the batch lock and pacing.
+  A saved agenda charges uncertain attempts and rechecks. A quoted sum is
+  not a final price. `search_tradeoffs`, `meet_in_the_middle` and `door_to_door`
+  only calculate on caller-supplied quotes, never provider or ledger evidence.
 - `search_batch` plans locally. Only a positive budget with the exact plan ID
   may shop. Checkpoints are private, not live ledger entries. Never replay
   uncertain or expired cells automatically. `lookup_tariffs` reads local imports
