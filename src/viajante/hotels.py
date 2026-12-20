@@ -270,8 +270,16 @@ def _sorted_deduplicated_offers(
     for offer in rows:
         key = property_key(offer)
         if key is not None:
-            identity = (key, offer.total_price, offer.priced_adults, offer.cancellation_evidence,
-                        offer.details, offer.beds, offer.bedrooms, offer.sleeps)
+            identity = (
+                key,
+                offer.total_price,
+                offer.priced_adults,
+                offer.cancellation_evidence,
+                offer.details,
+                offer.beds,
+                offer.bedrooms,
+                offer.sleeps,
+            )
             if identity in seen:
                 continue
             seen.add(identity)

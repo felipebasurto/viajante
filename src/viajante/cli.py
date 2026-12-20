@@ -2087,8 +2087,11 @@ def _build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--combine-with", help="Compatible stay or package ID to add")
     _add_save_flag(compare)
 
-    tariffs = sub.add_parser("tariffs", help="Read a local rate sheet, not live availability",
-                             epilog="  ".join(f"{k}: {v}" for k, v in CATALOGS.items()))
+    tariffs = sub.add_parser(
+        "tariffs",
+        help="Read a local rate sheet, not live availability",
+        epilog="  ".join(f"{k}: {v}" for k, v in CATALOGS.items()),
+    )
     tariffs.add_argument("catalog", choices=CATALOGS)
     tariffs.add_argument("--import-file", type=Path, help="Validate and install a local copy")
     tariffs.add_argument("--route", help="GSA airport pair, e.g. BOS-DCA")
@@ -2096,8 +2099,11 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_save_flag(tariffs)
 
     batch = sub.add_parser("batch", help="Plan a flight or stay grid, or resume one wave")
-    batch.add_argument("spec", help="JSON object with origins and destinations or locations, "
-                       "windows [[start,end]], nights, parties, filters, providers and currency")
+    batch.add_argument(
+        "spec",
+        help="JSON object with origins and destinations or locations, "
+        "windows [[start,end]], nights, parties, filters, providers and currency",
+    )
     batch.add_argument("--batch-id", help="Exact ID from the offline plan")
     batch.add_argument("--budget", type=int, default=0, help="New queries (1–31); 0 reads only")
     batch.add_argument("--cursor", type=int, default=0, help="First allocated cell (zero-based)")
@@ -2183,17 +2189,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("ID  Provider  Total  Currency  Basis  Δ vs", args.reference, " Δ%  Frontier")
             for row in comparison["cells"]:
                 q = row["quote"]
-                print(q["id"], q["provider"], row["total"], q["currency"], q["basis"],
-                      row["delta"], row["delta_pct"], row["non_dominated"],
-                      ",".join(row["unverified"]))
+                print(
+                    q["id"],
+                    q["provider"],
+                    row["total"],
+                    q["currency"],
+                    q["basis"],
+                    row["delta"],
+                    row["delta_pct"],
+                    row["non_dominated"],
+                    ",".join(row["unverified"]),
+                )
             if combined := comparison["combined"]:
                 print("Combined", combined["total"], combined["currency"])
             return 0
         if args.cmd == "tariffs":
             try:
-                report = lookup_tariffs(args.catalog, route=args.route,
-                                        departure_date=args.departure_date,
-                                        import_file=args.import_file)
+                report = lookup_tariffs(
+                    args.catalog,
+                    route=args.route,
+                    departure_date=args.departure_date,
+                    import_file=args.import_file,
+                )
                 if args.save:
                     write_json_atomic(report, Path(args.save))
             except (ValueError, OSError) as exc:
@@ -2202,18 +2219,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if report["status"] == "failed":
                 print(report["error_code"], report["source_url"], file=sys.stderr)
                 return 2
-            print("Local import · availability unknown ·", report["provider"],
-                  report["price_basis"], report.get("access", ""))
+            print(
+                "Local import · availability unknown ·",
+                report["provider"],
+                report["price_basis"],
+                report.get("access", ""),
+            )
             for rate in report["rates"] + (report.get("service_fees") or []):
-                print(rate.get("title") or f"{rate['airline']} {rate['fare_code']}",
-                      rate["amount"], report["currency"])
+                print(
+                    rate.get("title") or f"{rate['airline']} {rate['fare_code']}",
+                    rate["amount"],
+                    report["currency"],
+                )
             return 0
         if args.cmd == "batch":
             try:
                 result = search_batch(
-                    json.loads(args.spec), batch_id=args.batch_id, budget=args.budget,
-                    cursor=args.cursor, limit=args.limit, full=args.full,
-                    retry_cell=args.retry_cell, deadline_seconds=args.deadline_seconds,
+                    json.loads(args.spec),
+                    batch_id=args.batch_id,
+                    budget=args.budget,
+                    cursor=args.cursor,
+                    limit=args.limit,
+                    full=args.full,
+                    retry_cell=args.retry_cell,
+                    deadline_seconds=args.deadline_seconds,
                 )
                 if args.save:
                     write_json_atomic(result, Path(args.save))
@@ -2222,14 +2251,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 1
             requests = result["requests"]
             print(result["batch_id"])
-            print(f"{result['valid']} valid  {result['duplicates']} duplicates  "
-                  f"{result['discarded']} discarded  {requests['min']}–{requests['max']} pages")
+            print(
+                f"{result['valid']} valid  {result['duplicates']} duplicates  "
+                f"{result['discarded']} discarded  {requests['min']}–{requests['max']} pages"
+            )
             if "progress" in result:
                 print(result["status"], result["completeness"], result["error_code"] or "")
                 print("  ".join(f"{n} {k}" for k, n in result["progress"].items()))
                 for cell in result["cells"]:
-                    print(cell["index"], cell["state"], cell.get("currency") or "",
-                          cell.get("error_code") or "")
+                    print(
+                        cell["index"],
+                        cell["state"],
+                        cell.get("currency") or "",
+                        cell.get("error_code") or "",
+                    )
                 if result["next_cursor"] is not None:
                     print("Next cursor:", result["next_cursor"])
                 if result["retry_after"]:

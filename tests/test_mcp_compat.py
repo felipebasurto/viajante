@@ -274,8 +274,9 @@ class ToolMetadataTests(_StateDir):
 
     def test_batch_plans_locally_and_requires_matching_id_to_shop(self):
         async def calls(session):
-            spec = dict(origins=["JFK"], destinations=["NRT"], nights=[0, 7],
-                        windows=[[FUTURE, FUTURE]])
+            spec = dict(
+                origins=["JFK"], destinations=["NRT"], nights=[0, 7], windows=[[FUTURE, FUTURE]]
+            )
             with patch("viajante.batch._shop", side_effect=AssertionError) as shop:
                 result = await session.call_tool("search_batch", {"spec": spec})
                 self.assertFalse(result.is_error, result.content)
@@ -299,9 +300,21 @@ class ToolMetadataTests(_StateDir):
             "get_travel_memory": {},
             "lookup_tariffs": {"catalog": "banff"},
             "compare_quotes": {
-                "quotes": [dict(id="q", provider="fixture", kind="one_way", origin="JFK",
-                                destination="LHR", date=FUTURE, nights=0, adults=1,
-                                basis="group", currency="USD", amount=100)],
+                "quotes": [
+                    dict(
+                        id="q",
+                        provider="fixture",
+                        kind="one_way",
+                        origin="JFK",
+                        destination="LHR",
+                        date=FUTURE,
+                        nights=0,
+                        adults=1,
+                        basis="group",
+                        currency="USD",
+                        amount=100,
+                    )
+                ],
                 "reference": "q",
             },
             "lookup_airports": {"query": "NRT", "limit": 1},

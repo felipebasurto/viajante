@@ -29,15 +29,35 @@ USES = {
     ),
     "compare_quotes": Use(
         "Compare supplied prices, fees, time and stops within matching scopes.",
-        {"quotes": [{"id": "a", "provider": "<provider>", "kind": "one_way",
-                     "origin": "<origin>", "destination": "<destination>", "date": "<date>",
-                     "nights": 0, "adults": 1, "basis": "group", "currency": "<currency>",
-                     "amount": "<amount>"}], "reference": "a"},
+        {
+            "quotes": [
+                {
+                    "id": "a",
+                    "provider": "<provider>",
+                    "kind": "one_way",
+                    "origin": "<origin>",
+                    "destination": "<destination>",
+                    "date": "<date>",
+                    "nights": 0,
+                    "adults": 1,
+                    "basis": "group",
+                    "currency": "<currency>",
+                    "amount": "<amount>",
+                }
+            ],
+            "reference": "a",
+        },
     ),
     "search_batch": Use(
         "Plan or resume a large flight or stay grid.",
-        {"spec": {"origins": ["<origin>"], "destinations": ["<destination>"],
-                  "windows": [["<date>", "<last_date>"]], "nights": [0, 7]}},
+        {
+            "spec": {
+                "origins": ["<origin>"],
+                "destinations": ["<destination>"],
+                "windows": [["<date>", "<last_date>"]],
+                "nights": [0, 7],
+            }
+        },
         ("search_flights", "search_hotels"),
     ),
     "lookup_airports": Use("Resolve a city or IATA code to airports.", {"query": "<city>"}),
@@ -183,9 +203,15 @@ USES = {
 _VARIANTS = {
     "lookup_tariffs": {"lodging": {"catalog": "banff"}},
     "search_batch": {
-        "stay": {"spec": {"locations": ["<place>"], "currency": "<currency>",
-                          "windows": [["<date>", "<last_date>"]], "nights": [3],
-                          "parties": [{"adults": 2, "rooms": 1}]}},
+        "stay": {
+            "spec": {
+                "locations": ["<place>"],
+                "currency": "<currency>",
+                "windows": [["<date>", "<last_date>"]],
+                "nights": [3],
+                "parties": [{"adults": 2, "rooms": 1}],
+            }
+        },
     },
     "search_flights": {
         "round_trip": {"routes": [_PAIR + ":<date>:<later_date>"], "trip": "rt"},

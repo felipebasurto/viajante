@@ -395,15 +395,22 @@ class RawJourneyLeg:
         for a, b in pairwise(self.segments):
             overnight = None
             if (
-                a.arrival_timezone and a.arrival_timezone == b.departure_timezone
-                and a.arrival_date and b.departure_date and a.arrival_date <= b.departure_date
+                a.arrival_timezone
+                and a.arrival_timezone == b.departure_timezone
+                and a.arrival_date
+                and b.departure_date
+                and a.arrival_date <= b.departure_date
             ):
                 overnight = a.arrival_date < b.departure_date
-            connections.append({
-                "airport_change": a.destination != b.origin if a.destination and b.origin else None,
-                "overnight": overnight,
-                "connection_protected": None,
-            })
+            connections.append(
+                {
+                    "airport_change": a.destination != b.origin
+                    if a.destination and b.origin
+                    else None,
+                    "overnight": overnight,
+                    "connection_protected": None,
+                }
+            )
         _put_truthy(payload, "connections", connections)
         return payload
 

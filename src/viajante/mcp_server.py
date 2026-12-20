@@ -760,8 +760,13 @@ def build_server():
         """Local. Check before relying on new parameters."""
         return _compact_result(stamp_local(dict(runtime_info())))
 
-    @tool("Flight or stay grid", search_batch_tool, network=True, writes=True,
-          search=lambda kwargs: bool(kwargs["budget"]))
+    @tool(
+        "Flight or stay grid",
+        search_batch_tool,
+        network=True,
+        writes=True,
+        search=lambda kwargs: bool(kwargs["budget"]),
+    )
     def search_batch():
         """Pass spec alone to plan offline. Repeat that spec with batch_id and budget
         1–31 to shop a wave and save it locally. Zero budget reads only. Use cursor and

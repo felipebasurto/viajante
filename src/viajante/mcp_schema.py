@@ -121,7 +121,8 @@ def _nested(name: str, props: dict) -> None:
         fields = _fields(
             string="id provider kind destination date basis currency origin location refund cabin",
             integer="nights adults rooms priced_adults priced_rooms minutes stops",
-            number="amount extra_fees", boolean="taxes_included",
+            number="amount extra_fees",
+            boolean="taxes_included",
         )
         fields["date"]["format"] = "date"
         fields["kind"]["enum"] = ["one_way", "package", "stay", "split"]
@@ -139,15 +140,30 @@ def _nested(name: str, props: dict) -> None:
         for key in ("origins", "destinations", "locations", "providers"):
             fields[key] = {"type": "array", "items": {"type": "string"}, "minItems": 1}
         fields["providers"]["items"]["enum"] = list(get_args(HotelSourceName))
-        fields["windows"] = {"type": "array", "items": {
-            "type": "array", "minItems": 2, "maxItems": 2,
-            "items": {"type": "string", "format": "date"}}}
-        fields["nights"] = {"type": "array", "items": {
-            "type": "integer", "minimum": 0, "maximum": 365}}
-        fields["parties"] = {"type": "array", "items": _object(
-            _fields(integer="adults rooms"), "adults")}
-        props["spec"].update(_object(fields, "windows nights"), oneOf=[
-            {"required": ["origins", "destinations"]}, {"required": ["locations", "currency"]}])
+        fields["windows"] = {
+            "type": "array",
+            "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {"type": "string", "format": "date"},
+            },
+        }
+        fields["nights"] = {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 365},
+        }
+        fields["parties"] = {
+            "type": "array",
+            "items": _object(_fields(integer="adults rooms"), "adults"),
+        }
+        props["spec"].update(
+            _object(fields, "windows nights"),
+            oneOf=[
+                {"required": ["origins", "destinations"]},
+                {"required": ["locations", "currency"]},
+            ],
+        )
         props["budget"].update(minimum=0, maximum=31)
         props["limit"].update(minimum=1, maximum=31)
         props["cursor"]["minimum"] = 0
