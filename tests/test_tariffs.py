@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from viajante import lookup_tariffs
 from viajante.cli import main
+from viajante.tariffs import _contracts
 
 GSA = (
     "ITEM_NUM,AWARD_YEAR,ORIGIN_AIRPORT_ABBREV,DESTINATION_AIRPORT_ABBREV,"
@@ -86,3 +87,18 @@ class Tariffs(unittest.TestCase):
         self.assertEqual(old, lookup_tariffs("gsa", **args))
         self.assertIn("imported_at", old)
         self.assertIsNone(old["observed_at"])
+
+    def test_reuse_is_content_bound_and_caller_cannot_change_rates(self):
+        opts = dict(route="BOS-DCA", departure_date="2027-03-14")
+        src = self.root / "source"
+        text = "\ufeff" + GSA.replace("ITEM_NUM", "NOTE,ITEM_NUM").replace("772,", '"x\ny",772,')
+        src.write_text(text)
+        first = lookup_tariffs("gsa", import_file=src, **opts)
+        first["rates"][0]["amount"] = 1
+        hits = _contracts.cache_info().hits
+        self.assertEqual(lookup_tariffs("gsa", **opts)["rates"][0]["amount"], 102)
+        self.assertGreater(_contracts.cache_info().hits, hits)
+        src.write_text(text.replace("102", "112"))
+        updated = lookup_tariffs("gsa", import_file=src, **opts)
+        self.assertNotEqual(updated["sha256"], first["sha256"])
+        self.assertEqual(updated["rates"][0]["amount"], 112)

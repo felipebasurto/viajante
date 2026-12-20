@@ -25,18 +25,28 @@ CATALOGS = {
 }
 
 
-def _gsa(text: str, pair: tuple[str, str], day: date) -> dict:
+_Index = dict[str, list[tuple[int, int]]]
+
+
+@lru_cache(maxsize=1)
+def _contracts(data: bytes) -> tuple[list[str], _Index]:
+    """Index one validated publication, not a filename or a particular query."""
+
     @lru_cache(maxsize=128)
     def contract_date(value: str) -> date:
         return datetime.strptime(value, "%m/%d/%Y").date()
 
-    rows = csv.DictReader(io.StringIO(text), strict=True)
+    stream = io.BytesIO(data)
+    if data.startswith(b"\xef\xbb\xbf"):
+        stream.seek(3)
+    # Decode one physical line at a time. DictReader consumes a whole logical
+    # record, including quoted newlines, without reading ahead into the next.
+    rows = csv.DictReader((line.decode() for line in stream), strict=True)
     if not rows.fieldnames or len(set(rows.fieldnames)) != len(rows.fieldnames):
         raise ValueError("Invalid GSA columns")
-    rates = []
-    seen = False
+    index: _Index = {}
+    offset = stream.tell()
     for row in rows:
-        seen = True
         if None in row or None in row.values() or row["AWARD_YEAR"] != "2027":
             raise ValueError("Unexpected GSA row")
         a, b = row["ORIGIN_AIRPORT_ABBREV"], row["DESTINATION_AIRPORT_ABBREV"]
@@ -46,16 +56,35 @@ def _gsa(text: str, pair: tuple[str, str], day: date) -> dict:
         end = contract_date(row["EXPIRATION_DATE"])
         if end < start or not row["AIRLINE_ABBREV"] or not row["ITEM_NUM"]:
             raise ValueError("Invalid GSA contract")
-        matches = (a, b) in (pair, pair[::-1]) and start <= day <= end
         origin, destination = row["ORIGIN_COUNTRY"], row["DESTINATION_COUNTRY"]
         if not origin.strip() or not destination.strip():
             raise ValueError("Missing GSA country")
-        domestic = origin == destination == "UNITED STATES"
         for code in ("YCA", "_CA"):
             amount = row[code + "_FARE"]
             if not re.fullmatch(r"[0-9]{1,8}", amount) or (code == "YCA" and not int(amount)):
                 raise ValueError("Invalid GSA coach rate")
-            if matches and int(amount):
+        index.setdefault(min(a, b) + max(a, b), []).append((offset, stream.tell()))
+        offset = stream.tell()
+    if not index:
+        raise ValueError("Missing GSA data")
+    return list(rows.fieldnames), index
+
+
+def _gsa(data: bytes, pair: tuple[str, str], day: date) -> dict:
+    rates = []
+    fields, index = _contracts(data)
+    spans = index.get(min(pair) + max(pair), [])
+    records = io.StringIO(b"".join(data[a:b] for a, b in spans).decode(), newline="")
+    for row in csv.DictReader(records, fieldnames=fields, strict=True):
+        start = datetime.strptime(row["EFFECTIVE_DATE"], "%m/%d/%Y").date()
+        end = datetime.strptime(row["EXPIRATION_DATE"], "%m/%d/%Y").date()
+        if not start <= day <= end:
+            continue
+        a, b = row["ORIGIN_AIRPORT_ABBREV"], row["DESTINATION_AIRPORT_ABBREV"]
+        domestic = row["ORIGIN_COUNTRY"] == row["DESTINATION_COUNTRY"] == "UNITED STATES"
+        for code in ("YCA", "_CA"):
+            amount = row[code + "_FARE"]
+            if int(amount):
                 rates.append(
                     dict(
                         item=row["ITEM_NUM"],
@@ -71,8 +100,6 @@ def _gsa(text: str, pair: tuple[str, str], day: date) -> dict:
                         all_fees_included=False,
                     )
                 )
-    if not seen:
-        raise ValueError("Missing GSA data")
     return dict(
         provider="US General Services Administration",
         route="-".join(pair),
@@ -164,8 +191,7 @@ def lookup_tariffs(
             imported = os.fstat(stream.fileno()).st_mtime
         if len(data) > 8_000_000:
             raise ValueError("Rate sheet too large")
-        text = data.decode("utf-8-sig")
-        parsed = _gsa(text, pair, day) if catalog == "gsa" else _banff(text)
+        parsed = _gsa(data, pair, day) if catalog == "gsa" else _banff(data.decode("utf-8-sig"))
         if import_file is not None:
             with exclusive_lock(target):
                 write_bytes_atomic(data, target)
