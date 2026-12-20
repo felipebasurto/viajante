@@ -11,7 +11,7 @@ import threading
 import time
 from bisect import bisect_right
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import accumulate, product
 from typing import Mapping
 
@@ -98,7 +98,7 @@ def _name(value: object, *, airport: bool) -> str:
 
 
 class _Grid:
-    def __init__(self, spec: dict):
+    def __init__(self, spec: dict, *, saved: bool = False):
         self.hotel = "locations" in spec
         axes = {"locations"} if self.hotel else {"origins", "destinations"}
         if set(spec) - axes - {"windows", "nights", "parties", "providers", "currency", "filters"}:
@@ -121,7 +121,7 @@ class _Grid:
             ):
                 raise ValueError("windows must contain [start, end] ISO date pairs")
             start, end = map(date.fromisoformat, pair)
-            if start < date.today() or not 0 <= (end - start).days < 366:
+            if (not saved and start < date.today()) or not 0 <= (end - start).days < 366:
                 raise ValueError("Use inclusive future windows of 1–366 days")
             days.extend(start + timedelta(i) for i in range((end - start).days + 1))
         if max(days) > date.max - timedelta(max(nights)):
@@ -188,12 +188,12 @@ class _Grid:
         )
         self.distinct = len(self.origins) * len(self.targets) * self.width
         # Provider checks depend on party, source and trip kind, not on each date.
-        if self.valid:
+        if self.valid and self.days[-1] >= date.today():
             origin, target = self._route(0)
             for party, source, length in product(
                 self.parties, self.providers, {min(nights), max(nights)}
             ):
-                params = self._params(origin, target, self.days[0], length, party, source)
+                params = self._params(origin, target, self.days[-1], length, party, source)
                 check_search_params(
                     search_hotels_tool if self.hotel else search_flights_tool, params
                 )
@@ -313,8 +313,11 @@ def _page(
                     k: result.get(k)
                     for k in (
                         "observed_at",
+                        "observed_at_basis",
                         "provider",
                         "currency",
+                        "price_basis",
+                        "empty_reason",
                         "completeness",
                         "error_code",
                         "retry_after",
@@ -356,6 +359,7 @@ def _page(
     next_index = cursor + len(cells)
     plan.update(
         cells=cells,
+        next_index=end if end < grid.valid else None,
         next_cursor=next_index if next_index < end else None,
         used=used,
         stopped=stopped,
@@ -373,9 +377,12 @@ def _page(
     if failure and failure[0]:
         error = json.loads(failure[0])
         code = error["error_code"]
-        plan.update(
-            retry_after=error["retry_after"], retry_after_seconds=error["retry_after_seconds"]
-        )
+        if until := error["retry_after"]:
+            remaining = math.ceil(
+                datetime.fromisoformat(until.replace("Z", "+00:00")).timestamp() - now
+            )
+            if remaining > 0:
+                plan.update(retry_after=until, retry_after_seconds=remaining)
         if not progress["priced"] and progress["failed"]:
             status = error["status"]
     if "cooldown" in plan:
@@ -392,7 +399,7 @@ def _page(
         if missing:
             reason = "not_loaded"
             if status == "ok":
-                status = "failed"
+                status = "failed" if progress["failed"] or progress["uncertain"] else "no_results"
         else:
             status = "no_results"
             reason = "filtered_out" if progress["filtered_out"] else "provider_empty"
@@ -427,6 +434,8 @@ def _wave(
     with exclusive_lock(path):
         new = not path.exists()
         if new:
+            if grid.days[0] < date.today():
+                raise ValueError("Cannot start a batch in the past")
             if not budget or cursor or retry_cell is not None:
                 raise ValueError("No saved wave for batch_id or cursor")
             path.touch(mode=0o600, exist_ok=False)
@@ -467,6 +476,12 @@ def _run(
         "WHERE state='failed' OR partial=1"
     )
     start = db.execute("SELECT coalesce(max(id)+1,0) FROM cells").fetchone()[0]
+    if (
+        start > grid.valid
+        or db.execute("SELECT count(*) FROM cells").fetchone()[0] != start
+        or db.execute("SELECT 1 FROM cells WHERE id<0 LIMIT 1").fetchone()
+    ):
+        raise RuntimeError("Invalid batch checkpoint sequence")
     if cursor > start:
         raise ValueError("cursor exceeds allocated cells")
     if retry_cell is not None:
@@ -478,6 +493,12 @@ def _run(
     stopped = None
     for i in range(start, min(grid.valid, start + budget)):
         params = grid.cell(i)
+        day = params["check_in"] if grid.hotel else params["routes"][0].split(":")[1]
+        if day < date.today().isoformat():
+            if not used:
+                raise ValueError("Cannot shop a past date; read with budget=0")
+            stopped = "past_date"
+            break
         source = params.get("source", "google")
         try:
             checkpoint()
@@ -583,7 +604,7 @@ def search_batch(
         raise ValueError("full must be a boolean")
     if retry_cell is not None and (type(retry_cell) is not int or retry_cell < 0 or budget != 1):
         raise ValueError("retry_cell requires a nonnegative index and budget=1")
-    grid = _Grid(spec)
+    grid = _Grid(spec, saved=batch_id is not None)
     plan = grid.plan(spec)
     if batch_id is None and not (budget or cursor or full):
         return plan
