@@ -165,6 +165,16 @@ def check_search_params(tool, params: Mapping[str, object]) -> None:
     tool.prepare(**params)
 
 
+def execute_batch_cell(params: dict) -> dict:
+    """A batch holds the search lock; its on-disk results aren't live ledger entries."""
+    tool = search_flights_tool if "routes" in params else search_hotels_tool
+    token = _PENDING.set([])
+    try:
+        return tool.prepare(**params)()
+    finally:
+        _PENDING.reset(token)
+
+
 def _prepared_search(prepare):
     """Expose one preparation boundary to both execution and saved watches."""
 

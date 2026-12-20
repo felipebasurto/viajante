@@ -2079,9 +2079,16 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_proxy_flag(recheck)
     _add_save_flag(recheck)
 
-    batch = sub.add_parser("batch", help="Plan a flight or stay grid offline")
+    batch = sub.add_parser("batch", help="Plan a flight or stay grid, or resume one wave")
     batch.add_argument("spec", help="JSON object with origins and destinations or locations, "
                        "windows [[start,end]], nights, parties, filters, providers and currency")
+    batch.add_argument("--batch-id", help="Exact ID from the offline plan")
+    batch.add_argument("--budget", type=int, default=0, help="New queries (1–31); 0 reads only")
+    batch.add_argument("--cursor", type=int, default=0, help="First allocated cell (zero-based)")
+    batch.add_argument("--limit", type=int, default=5, help="Page size (1–31)")
+    batch.add_argument("--full", action="store_true", help="Include complete reports in --save")
+    batch.add_argument("--retry-cell", type=int, help="Retry one failed, expired or uncertain cell")
+    batch.add_argument("--deadline-seconds", type=float, help="Stop the wave at this time budget")
     _add_save_flag(batch)
 
     airports = sub.add_parser(
@@ -2147,7 +2154,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if args.cmd == "batch":
             try:
-                result = search_batch(json.loads(args.spec))
+                result = search_batch(
+                    json.loads(args.spec), batch_id=args.batch_id, budget=args.budget,
+                    cursor=args.cursor, limit=args.limit, full=args.full,
+                    retry_cell=args.retry_cell, deadline_seconds=args.deadline_seconds,
+                )
                 if args.save:
                     write_json_atomic(result, Path(args.save))
             except (ValueError, OSError) as exc:
@@ -2157,6 +2168,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(result["batch_id"])
             print(f"{result['valid']} valid  {result['duplicates']} duplicates  "
                   f"{result['discarded']} discarded  {requests['min']}–{requests['max']} pages")
+            if "progress" in result:
+                print(result["status"], result["completeness"], result["error_code"] or "")
+                print("  ".join(f"{n} {k}" for k, n in result["progress"].items()))
+                for cell in result["cells"]:
+                    print(cell["index"], cell["state"], cell.get("currency") or "",
+                          cell.get("error_code") or "")
+                if result["next_cursor"] is not None:
+                    print("Next cursor:", result["next_cursor"])
+                if result["retry_after"]:
+                    print("Retry after:", result["retry_after"])
+                return 2 if result["status"] not in ("ok", "no_results") else 0
             return 0
         if args.cmd == "flights":
             return _run_flights(args)

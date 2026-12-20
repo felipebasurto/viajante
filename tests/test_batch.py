@@ -1,7 +1,9 @@
 import _isolate  # noqa: F401
 import io
 import json
+import os
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from datetime import date, timedelta
@@ -10,6 +12,10 @@ from unittest.mock import patch
 
 from viajante import search_batch
 from viajante.cli import main
+from viajante.control import SearchCancelled, SearchDeadline
+from viajante.envelope import stamp_search
+from viajante.mcp_errors import SearchInProgress
+from viajante.mcp_handlers import _SEARCH_LOCK
 
 START = date(*_isolate.FROZEN_TODAY) + timedelta(days=90)
 WINDOW = [str(START), str(START + timedelta(days=30))]
@@ -78,3 +84,95 @@ class Planning(unittest.TestCase):
         self.assertEqual(search_batch(dict(spec, currency="EUR"))["valid"], 1240)
         with self.assertRaises(ValueError):
             search_batch(dict(spec, currency="USD", providers=["google", "skiplagged"]))
+
+
+def response(code=None):
+    row = {"status": "ok", "offers": [], "raw_count": 0}
+    if code:
+        row = {"status": "error", "error": {"code": code, "message": "test"}}
+    return stamp_search({"queries": [dict(row, query={})], "currency": "EUR", "provider": "google"})
+
+
+class Waves(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, VIAJANTE_STATE_DIR=tmp.name)
+        env.start()
+        self.addCleanup(env.stop)
+        self.spec = dict(
+            GRID, origins=["MAD"], destinations=["HAN"], nights=[14], parties=[{"adults": 2}]
+        )
+        self.key = search_batch(self.spec)["batch_id"]
+        stub = patch("viajante.batch._shop", return_value=response())
+        self.fetch = stub.start()
+        self.addCleanup(stub.stop)
+
+    def wave(self, **opts):
+        return search_batch(self.spec, batch_id=self.key, **opts)
+
+    def test_lost_ack_cancel_and_retry_only_by_number(self):
+        self.fetch.side_effect = [response(), SearchCancelled()]
+        with self.assertRaises(SearchCancelled):
+            self.wave(budget=5)
+        self.fetch.side_effect = None
+        page = self.wave(budget=2, limit=2)
+        self.assertEqual(page["progress"]["uncertain"], 1)
+        self.assertEqual(page["progress"]["unsearched"], 27)
+        self.assertEqual(page["next_cursor"], 2)
+        self.assertEqual(page["cells"][1]["state"], "uncertain")
+        self.assertEqual(len({str(c) for c in self.fetch.call_args_list}), 4)
+        self.assertNotIn("result", page["cells"][0])
+        self.assertEqual(self.wave(cursor=2, full=True)["cells"][0]["result"], response())
+        self.assertEqual(self.fetch.call_count, 4)
+        retry = self.wave(budget=1, retry_cell=1)
+        self.assertEqual(retry["progress"]["uncertain"], 0)
+        self.assertEqual(self.fetch.call_args_list[1], self.fetch.call_args_list[-1])
+        with self.assertRaises(ValueError):
+            self.wave(budget=1, retry_cell=1)
+
+    def test_expired_is_not_live_and_budget_never_refreshes_it_implicitly(self):
+        with patch("viajante.batch.time.time", return_value=1000):
+            self.wave(budget=1)
+        page = self.wave(budget=1)
+        self.assertEqual(page["progress"]["expired"], 1)
+        self.assertEqual(page["cells"][0]["state"], "expired")
+        self.assertNotEqual(*self.fetch.call_args_list)
+        self.assertEqual(self.wave(budget=1, retry_cell=0)["progress"]["expired"], 0)
+
+    def test_errors_are_not_coverage(self):
+        self.fetch.side_effect = [response("markup_drift")] * 29 + [response()] * 2
+        page = self.wave(budget=31)
+        self.assertEqual(page["progress"]["failed"], 29)
+        self.assertEqual(page["progress"]["provider_empty"], 2)
+        self.assertEqual((page["completeness"], page["empty_reason"]), ("partial", "not_loaded"))
+        self.assertEqual(page["error_code"], "markup_drift")
+        self.assertEqual(self.wave(budget=1)["used"], 0)
+
+    def test_block_deadline_and_lock(self):
+        with _SEARCH_LOCK, self.assertRaises(SearchInProgress):
+            self.wave(budget=1)
+        event = threading.Event()
+        event.set()
+        with self.assertRaises(SearchCancelled):
+            self.wave(budget=1, cancel=event)
+        self.fetch.assert_not_called()
+        self.fetch.side_effect = [response("blocked"), SearchDeadline()]
+        page = self.wave(budget=5)
+        self.assertEqual((page["used"], page["status"]), (1, "blocked"))
+        self.assertEqual(page["progress"]["unsearched"], 30)
+        self.assertEqual(self.wave(budget=2)["stopped"], "deadline")
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_mismatch_never_shops(self):
+        for opts in (
+            dict(budget=1),
+            dict(batch_id=self.key, budget=32),
+            dict(batch_id="bad", budget=1),
+            dict(batch_id=self.key, cursor=-1),
+        ):
+            with self.assertRaises(ValueError):
+                search_batch(self.spec, **opts)
+        with self.assertRaises(ValueError):
+            search_batch(dict(self.spec, nights=[7]), batch_id=self.key, budget=1)
+        self.fetch.assert_not_called()

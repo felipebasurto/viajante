@@ -5,16 +5,35 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sqlite3
+import threading
+import time
+from contextlib import closing
 from datetime import date, timedelta
 from itertools import product
 from typing import Mapping
 
 from viajante.airports import is_known_iata, metro_of
-from viajante.envelope import stamp_local
-from viajante.mcp_handlers import check_search_params, search_flights_tool, search_hotels_tool
+from viajante.control import (
+    SearchDeadline,
+    check_cancelled,
+    checkpoint,
+    controlled,
+    current_control,
+)
+from viajante.envelope import stamp_local, stamp_search
+from viajante.mcp_handlers import (
+    CACHE_SECONDS,
+    _with_search_lock,
+    check_search_params,
+    search_flights_tool,
+    search_hotels_tool,
+)
+from viajante.mcp_handlers import execute_batch_cell as _shop
 from viajante.models_common import ISO_4217_CODES
 from viajante.quote import resolve_quote_currency
 from viajante.runtime import package_version
+from viajante.storage import default_state_dir, exclusive_lock
 
 SCHEMA = 1
 _FLIGHT = {
@@ -162,6 +181,28 @@ class _Grid:
             return self.targets
         return [d for d in self.targets if (metro_of(d) or d) != (metro_of(origin) or origin)]
 
+    def cell(self, index: int) -> dict:
+        """Random access to product order, including after a restart."""
+        route, rest = divmod(index, self.width)
+        for origin, count in zip(self.origins, self.counts, strict=True):
+            if route < count:
+                target = self._destinations(origin)[route]
+                break
+            route -= count
+        else:
+            raise ValueError("Cell outside the batch")
+        rest, provider = divmod(rest, len(self.providers))
+        rest, party = divmod(rest, len(self.parties))
+        day, length = divmod(rest, len(self.nights))
+        return self._params(
+            origin,
+            target,
+            self.days[day],
+            self.nights[length],
+            self.parties[party],
+            self.providers[provider],
+        )
+
     def _params(
         self, origin: str, dest: str, day: date, nights: int, party: dict, source: str
     ) -> dict:
@@ -195,8 +236,300 @@ class _Grid:
         )
 
 
-def search_batch(spec: Mapping[str, object]) -> dict:
-    """Plan a flight or stay grid without provider requests."""
+def _state(result: dict) -> str:
+    if result["status"] == "ok":
+        return "priced"
+    if result["empty_reason"] in ("provider_empty", "filtered_out"):
+        return result["empty_reason"]
+    return "failed"
+
+
+def _page(
+    db: sqlite3.Connection,
+    grid: _Grid,
+    plan: dict,
+    cursor: int,
+    limit: int,
+    full: bool,
+    used: int,
+    stopped: str | None,
+) -> dict:
+    now = time.time()
+    progress = dict.fromkeys(
+        ("priced", "failed", "provider_empty", "filtered_out", "expired", "uncertain"), 0
+    )
+    partial = False
+    for state, incomplete, count in db.execute(
+        "SELECT CASE WHEN expires <= ? THEN 'expired' ELSE state END, partial, count(*) "
+        "FROM cells GROUP BY 1, 2",
+        (now,),
+    ):
+        progress[state] += count
+        partial |= bool(incomplete)
+    progress["unsearched"] = grid.valid - sum(progress.values())
+    end = grid.valid - progress["unsearched"]
+    if cursor > end:
+        raise ValueError("cursor exceeds allocated cells")
+    cells = []
+    for i, state, started, expires, data in db.execute(
+        "SELECT id,state,started,expires,data FROM cells WHERE id>=? ORDER BY id LIMIT ?",
+        (cursor, limit),
+    ):
+        expired = expires is not None and expires <= now
+        cell = dict(
+            index=i,
+            params=grid.cell(i),
+            state="expired" if expired else state,
+            age_seconds=max(0, int(now - started)),
+        )
+        if data:
+            result = json.loads(data)
+            cell.update(
+                {
+                    k: result.get(k)
+                    for k in (
+                        "observed_at",
+                        "provider",
+                        "currency",
+                        "completeness",
+                        "error_code",
+                        "retry_after",
+                    )
+                }
+            )
+            if full:
+                cell["result"] = result
+            elif not expired:
+                cell["offers"] = [
+                    {
+                        k: offer[k]
+                        for k in (
+                            "price",
+                            "total_price",
+                            "title",
+                            "airline",
+                            "duration_minutes",
+                            "stops",
+                        )
+                        if k in offer
+                    }
+                    for q in result["queries"]
+                    for offer in q.get("offers", [])
+                ]
+        cells.append(cell)
+    next_index = cursor + len(cells)
+    plan.update(
+        cells=cells,
+        next_cursor=next_index if next_index < end else None,
+        used=used,
+        stopped=stopped,
+        progress=progress,
+    )
+    missing = sum(progress[k] for k in ("failed", "uncertain", "expired", "unsearched"))
+    answered = grid.valid - missing
+    status, code, reason = "ok", None, None
+    failure = db.execute(
+        "SELECT data FROM cells WHERE state='failed' OR partial=1 "
+        "ORDER BY blocked DESC,id DESC LIMIT 1"
+    ).fetchone()
+    if failure and failure[0]:
+        error = json.loads(failure[0])
+        code = error["error_code"]
+        plan.update(
+            retry_after=error["retry_after"], retry_after_seconds=error["retry_after_seconds"]
+        )
+        if not progress["priced"] and progress["failed"]:
+            status = error["status"]
+    if stopped == "deadline":
+        code = "deadline"
+        if not progress["priced"]:
+            status = "timeout"
+    if not progress["priced"] and grid.valid:
+        if missing:
+            reason = "not_loaded"
+            if status == "ok":
+                status = "failed"
+        else:
+            status = "no_results"
+            reason = "filtered_out" if progress["filtered_out"] else "provider_empty"
+    incomplete = partial or missing > 0 or stopped == "deadline"
+    done = "partial" if incomplete else "complete"
+    if not answered and status in ("blocked", "rate_limited", "failed") and progress["failed"]:
+        done = "blocked"
+    envelope = stamp_local(
+        {}, status=status, completeness=done, error_code=code, empty_reason=reason
+    )
+    for key in ("retry_after", "retry_after_seconds"):
+        envelope[key] = plan[key]
+    if incomplete:
+        envelope["completeness_note"] = "Check progress and cell errors before comparing prices."
+    plan.update(envelope)
+    return plan
+
+
+def _wave(
+    grid: _Grid,
+    plan: dict,
+    budget: int,
+    cursor: int,
+    limit: int,
+    full: bool,
+    retry_cell: int | None,
+) -> dict:
+    path = default_state_dir() / "batches" / (plan["batch_id"] + ".sqlite")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with exclusive_lock(path):
+        new = not path.exists()
+        if new:
+            if not budget or cursor or retry_cell is not None:
+                raise ValueError("No saved wave for batch_id or cursor")
+            path.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(path)) as db:
+            return _run(db, new, grid, plan, budget, cursor, limit, full, retry_cell)
+
+
+def _run(
+    db: sqlite3.Connection,
+    new: bool,
+    grid: _Grid,
+    plan: dict,
+    budget: int,
+    cursor: int,
+    limit: int,
+    full: bool,
+    retry_cell: int | None,
+) -> dict:
+    if new:
+        with db:
+            db.execute("BEGIN")
+            db.execute("CREATE TABLE identity(batch_id TEXT)")
+            db.execute("INSERT INTO identity VALUES (?)", (plan["batch_id"],))
+            db.execute(
+                "CREATE TABLE cells(id INTEGER PRIMARY KEY, state TEXT, started REAL, "
+                "expires REAL, partial INTEGER, blocked INTEGER, data TEXT)"
+            )
+            db.execute(f"PRAGMA user_version={SCHEMA}")
+    if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
+        raise RuntimeError("Incompatible batch schema")
+    if db.execute("SELECT batch_id FROM identity").fetchone() != (plan["batch_id"],):
+        raise RuntimeError("Incompatible batch identity")
+    start = db.execute("SELECT coalesce(max(id)+1,0) FROM cells").fetchone()[0]
+    if cursor > start:
+        raise ValueError("cursor exceeds allocated cells")
+    if retry_cell is not None:
+        row = db.execute("SELECT state,expires FROM cells WHERE id=?", (retry_cell,)).fetchone()
+        if not row or (row[0] not in ("uncertain", "failed") and row[1] > time.time()):
+            raise ValueError("retry_cell must be uncertain, failed or expired")
+        start = retry_cell
+    used = 0
+    stopped = None
+    for i in range(start, min(grid.valid, start + budget)):
+        try:
+            checkpoint()
+        except SearchDeadline:
+            stopped = "deadline"
+            break
+        params = grid.cell(i)
+        started = time.time()
+        # Commit before crossing the network boundary. No automatic replay on lost ACK.
+        with db:
+            db.execute(
+                "INSERT OR REPLACE INTO cells(id,state,started) VALUES(?, 'uncertain',?)",
+                (i, started),
+            )
+        used += 1
+        try:
+            result = _shop(params)
+            check_cancelled()
+        except SearchDeadline:
+            result = stamp_search(
+                {
+                    "queries": [
+                        {
+                            "status": "error",
+                            "query": params,
+                            "error": {"code": "deadline", "message": "Search deadline elapsed"},
+                        }
+                    ]
+                }
+            )
+        state = _state(result)
+        expires = None if state == "failed" else started + CACHE_SECONDS
+        blocked = result["status"] in ("blocked", "rate_limited") or (
+            result["error_code"] == "blocked" or result["retry_after"] is not None
+        )
+        with db:
+            db.execute(
+                "UPDATE cells SET state=?,expires=?,partial=?,blocked=?,data=? WHERE id=?",
+                (
+                    state,
+                    expires,
+                    result["completeness"] != "complete",
+                    blocked,
+                    json.dumps(result, allow_nan=False),
+                    i,
+                ),
+            )
+        control = current_control()
+        if control and control.progress:
+            control.progress(f"[{used}/{budget}] batch")
+        if blocked or result["error_code"] == "deadline" or (control and control.cut):
+            stopped = "blocked" if blocked else "deadline"
+            break
+    return _page(db, grid, plan, cursor, limit, full, used, stopped)
+
+
+@controlled
+def search_batch(
+    spec: Mapping[str, object],
+    *,
+    batch_id: str | None = None,
+    budget: int = 0,
+    cursor: int = 0,
+    limit: int = 5,
+    full: bool = False,
+    retry_cell: int | None = None,
+    cancel: threading.Event | None = None,
+    deadline_seconds: float | None = None,
+) -> dict:
+    """Plan locally. With the plan ID, read a page or shop one explicit budget."""
     if not isinstance(spec, dict):
         raise ValueError("spec must be an object")
-    return _Grid(spec).plan(spec)
+    if type(budget) is not int or not 0 <= budget <= 31:
+        raise ValueError("budget must be 0–31")
+    if type(cursor) is not int or cursor < 0 or type(limit) is not int or not 1 <= limit <= 31:
+        raise ValueError("cursor must be nonnegative and limit must be 1–31")
+    if type(full) is not bool:
+        raise ValueError("full must be a boolean")
+    if retry_cell is not None and (type(retry_cell) is not int or retry_cell < 0 or budget != 1):
+        raise ValueError("retry_cell requires a nonnegative index and budget=1")
+    grid = _Grid(spec)
+    plan = grid.plan(spec)
+    if batch_id is None and not (budget or cursor or full):
+        return plan
+    if batch_id != plan["batch_id"]:
+        raise ValueError("Pass the batch_id for this exact spec and version")
+    return _with_search_lock(lambda: _wave(grid, plan, budget, cursor, limit, full, retry_cell))
+
+
+def search_batch_tool(
+    spec: Mapping[str, object],
+    *,
+    batch_id: str | None = None,
+    budget: int = 0,
+    cursor: int = 0,
+    limit: int = 5,
+    full: bool = False,
+    retry_cell: int | None = None,
+    deadline_seconds: float | None = None,
+) -> Mapping[str, object]:
+    return search_batch(
+        spec,
+        batch_id=batch_id,
+        budget=budget,
+        cursor=cursor,
+        limit=limit,
+        full=full,
+        retry_cell=retry_cell,
+        deadline_seconds=deadline_seconds,
+    )
