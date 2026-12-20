@@ -3,7 +3,7 @@ import unittest
 from datetime import date, timedelta
 
 from viajante.comparison import search_tradeoffs
-from viajante.journeys import meet_in_the_middle
+from viajante.journeys import door_to_door, meet_in_the_middle
 
 DAY = date(*_isolate.FROZEN_TODAY) + timedelta(days=83)
 START = DAY.isoformat()
@@ -107,3 +107,69 @@ class Meeting(unittest.TestCase):
             meet_in_the_middle(dict(meeting(), groups={"g1": ["Ari"], "g2": ["Ari"]}))
         with self.assertRaises(ValueError):
             meet_in_the_middle(dict(meeting(), minor_digits=0))
+
+
+def journey():
+    def leg(mode, a, b, start, end, amount):
+        return dict(
+            id=mode,
+            mode=mode,
+            origin=a,
+            destination=b,
+            provider="Fixture",
+            amount=amount,
+            depart_at=START + "T" + start,
+            arrive_at=START + "T" + end,
+            adults=2,
+            priced_adults=2,
+            currency="BRL",
+            basis="group",
+            extra_fees=0,
+            taxes_included=True,
+        )
+
+    return dict(
+        origin="Home",
+        destination="Hotel",
+        currency="BRL",
+        adults=2,
+        legs=[
+            leg("train", "Home", "GRU", "06:00-03:00", "07:00-03:00", 20),
+            leg("flight", "GRU", "LIM", "09:00-03:00", "12:00-05:00", 1200),
+            leg("bus", "LIM", "Hotel", "12:30-05:00", "13:00-05:00", 15),
+            leg("car", "LIM", "Hotel", "12:15-05:00", "12:45-05:00", 50),
+        ],
+    )
+
+
+class Door(unittest.TestCase):
+    def test_international_utc_connections_and_exact_margin(self):
+        result = door_to_door(journey(), min_connection_minutes=30)
+        (route,) = result["options"]
+        self.assertEqual(route["total"], 1235)
+        self.assertEqual(route["elapsed_minutes"], 540)
+        self.assertFalse(route["connection_protected"])
+        self.assertEqual(route["wait_minutes"], [120, 30])
+        self.assertEqual(len(door_to_door(journey(), min_connection_minutes=15)["options"]), 2)
+
+    def test_no_inferred_transfer_or_money(self):
+        for change in (
+            dict(origin="CGH"),
+            dict(currency="PEN"),
+            dict(taxes_included=None),
+            dict(priced_adults=1),
+            dict(extra_fees=None),
+            dict(basis="person"),
+        ):
+            spec = journey()
+            spec["legs"][1].update(change)
+            self.assertFalse(door_to_door(spec, min_connection_minutes=0)["options"])
+        for change in (
+            dict(depart_at=START + "T10:00"),
+            dict(provider="Skiplagged"),
+            dict(amount=True),
+        ):
+            spec = journey()
+            spec["legs"][0].update(change)
+            with self.assertRaises(ValueError):
+                door_to_door(spec, min_connection_minutes=0)

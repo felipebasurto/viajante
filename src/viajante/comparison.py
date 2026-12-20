@@ -165,6 +165,14 @@ def _cost(q: dict) -> tuple[Decimal | None, list[str]]:
             raise ValueError(f"Invalid {key}")
     if (q["nights"] == 0) != (q["kind"] == "one_way") and q["kind"] != "split":
         raise ValueError("Use zero nights for one-way and positive nights for packages or stays")
+    if q.get("refund") not in (None, "free", "non_refundable", "conditional"):
+        raise ValueError("Invalid refund condition")
+    if not stay and q.get("cabin") is not None and q["cabin"] not in get_args(FlightCabin):
+        raise ValueError("Invalid cabin")
+    return _inclusive_cost(q)
+
+
+def _inclusive_cost(q: dict) -> tuple[Decimal | None, list[str]]:
     for k in ("amount", "extra_fees"):
         value = q.get(k)
         if k == "extra_fees" and value is None:
@@ -179,10 +187,6 @@ def _cost(q: dict) -> tuple[Decimal | None, list[str]]:
             raise ValueError(f"Invalid {k}")
     if q.get("taxes_included") is not None and type(q["taxes_included"]) is not bool:
         raise ValueError("taxes_included must be boolean or null")
-    if q.get("refund") not in (None, "free", "non_refundable", "conditional"):
-        raise ValueError("Invalid refund condition")
-    if not stay and q.get("cabin") is not None and q["cabin"] not in get_args(FlightCabin):
-        raise ValueError("Invalid cabin")
     missing = [k for k in ("adults", "rooms") if k in q and q[k] != q.get("priced_" + k)]
     if q.get("taxes_included") is not True:
         missing.append("taxes_included")

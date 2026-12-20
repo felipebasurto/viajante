@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from itertools import product
 from typing import Literal, Mapping, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from viajante.airports import airport_geo
-from viajante.comparison import _cost
+from viajante.airports import airport_geo, is_known_iata
+from viajante.comparison import _cost, _inclusive_cost
 from viajante.envelope import stamp_local
 from viajante.models_common import ISO_4217_CODES
 from viajante.stays import _shares_in_cents
 
 Objective = Literal["total", "max_per_person", "common_hours"]
+MODES = ("flight", "train", "bus", "car", "transfer", "ferry", "metro", "taxi")
 
 
 def _instant(value: object) -> datetime:
@@ -53,6 +55,126 @@ def _check(spec: Mapping[str, object], fields: set[str], limit: int) -> None:
         raise ValueError(f"Use limit 1–100 and exactly {sorted(fields)}")
     if _name(spec["currency"]) not in ISO_4217_CODES - {"XTS", "XXX"}:
         raise ValueError("Name an ISO currency")
+
+
+def door_to_door_tool(
+    journey: Mapping[str, object], *, min_connection_minutes: int, limit: int = 10
+) -> Mapping[str, object]:
+    return door_to_door(journey, min_connection_minutes=min_connection_minutes, limit=limit)
+
+
+def door_to_door(
+    journey: Mapping[str, object], *, min_connection_minutes: int, limit: int = 10
+) -> dict:
+    """Join explicit timed quotes at identical endpoints, including all waits."""
+    _check(journey, {"origin", "destination", "currency", "adults", "legs"}, limit)
+    origin, destination = _name(journey["origin"]), _name(journey["destination"])
+    adults = journey["adults"]
+    if (
+        origin == destination
+        or not isinstance(adults, int)
+        or isinstance(adults, bool)
+        or adults <= 0
+        or type(min_connection_minutes) is not int
+        or min_connection_minutes < 0
+    ):
+        raise ValueError(
+            "Name distinct endpoints, positive adults and a nonnegative connection margin"
+        )
+    fields = set(
+        "id mode provider origin destination depart_at arrive_at currency adults "
+        "priced_adults basis amount extra_fees taxes_included".split()
+    )
+    graph: dict[str, list] = {}
+    excluded: dict[str, list] = {}
+    ids: set[str] = set()
+    for leg in _rows(journey["legs"]):
+        key = _name(leg.get("id"))
+        a, b = _name(leg.get("origin")), _name(leg.get("destination"))
+        if (
+            key in ids
+            or set(leg) - fields
+            or leg.get("mode") not in MODES
+            or a == b
+            or _name(leg.get("provider")).casefold() == "skiplagged"
+            or _name(leg.get("currency")) not in ISO_4217_CODES
+            or type(leg.get("adults")) is not int
+            or leg["adults"] <= 0
+            or (leg.get("priced_adults") is not None and type(leg["priced_adults"]) is not int)
+            or leg.get("basis") not in ("person", "group")
+        ):
+            raise ValueError("Invalid leg fields, mode, provider or duplicate ID")
+        if leg["mode"] == "flight" and not (is_known_iata(a) and is_known_iata(b)):
+            raise ValueError("Use individual airports for flights")
+        ids.add(key)
+        depart, arrive = _instant(leg.get("depart_at")), _instant(leg.get("arrive_at"))
+        cost, missing = _inclusive_cost(leg)
+        if (
+            leg["currency"] != journey["currency"]
+            or leg["adults"] != adults
+            or leg["basis"] != "group"
+        ):
+            missing.append("scope")
+        if arrive <= depart:
+            missing.append("time")
+        if missing:
+            excluded[key] = missing
+            continue
+        graph.setdefault(a, []).append((leg, depart, arrive, cost))
+
+    options: list[dict] = []
+    attempts = 0
+
+    def extend(
+        stop: str,
+        visited: set[str],
+        path: list[dict],
+        waits: list[float],
+        total: Decimal,
+        first: datetime | None = None,
+        last: datetime | None = None,
+    ) -> None:
+        nonlocal attempts
+        for leg, depart, arrive, cost in graph.get(stop, []):
+            attempts += 1
+            if attempts > 50000:
+                raise ValueError("Narrow the search to 50,000 leg extensions")
+            end = leg["destination"]
+            wait = (depart - last).total_seconds() / 60 if last else None
+            if end in visited or (wait is not None and wait < min_connection_minutes):
+                continue
+            legs = path + [leg]
+            gaps = waits + ([wait] if wait is not None else [])
+            start = first or depart
+            if end == destination:
+                options.append(
+                    dict(
+                        legs=legs,
+                        wait_minutes=gaps,
+                        elapsed_minutes=(arrive - start).total_seconds() / 60,
+                        total=float(total + cost),
+                        split_ticket=len(legs) > 1,
+                        connection_protected=False if gaps else None,
+                    )
+                )
+            else:
+                extend(end, visited | {end}, legs, gaps, total + cost, start, arrive)
+
+    extend(origin, {origin}, [], [], Decimal(0))
+    options.sort(key=lambda row: (row["total"], row["elapsed_minutes"]))
+    return stamp_local(
+        dict(
+            evidence="caller_supplied",
+            currency=journey["currency"],
+            options=options[:limit],
+            matched=len(options),
+            excluded=excluded,
+            min_connection_minutes=min_connection_minutes,
+        ),
+        partial=len(options) > limit,
+        status="ok" if options else "no_results",
+        empty_reason=None if options else "filtered_out",
+    )
 
 
 def meet_in_the_middle_tool(
