@@ -17,6 +17,7 @@ _SCOPE = (
 _FLIGHT = {"origin", "cabin", "minutes", "stops"}
 _STAY = {"location", "rooms", "priced_rooms"}
 ComparisonAxis = Literal["exact", "date", "nights"]
+Preference = Literal["date", "nights", "stops", "cabin", "refund", "distance_km"]
 
 
 def compare_quotes_tool(
@@ -27,6 +28,96 @@ def compare_quotes_tool(
     vary: ComparisonAxis = "exact",
 ) -> Mapping[str, object]:
     return compare_quotes(quotes, reference=reference, combine_with=combine_with, vary=vary)
+
+
+def search_tradeoffs_tool(
+    alternatives: list[dict[str, object]], *, reference: str, preference: Preference
+) -> Mapping[str, object]:
+    return search_tradeoffs(alternatives, reference=reference, preference=preference)
+
+
+def search_tradeoffs(alternatives: list[dict], *, reference: str, preference: Preference) -> dict:
+    """Observed differences, not causal estimates. Duration is an outcome, not a filter."""
+    if preference not in get_args(Preference) or not isinstance(reference, str):
+        raise ValueError("Name one supported preference and a reference ID")
+    if not isinstance(alternatives, list) or not 1 <= len(alternatives) <= 256:
+        raise ValueError("Pass 1–256 alternatives")
+    costs: dict[str, Decimal | None] = {}
+    rows: dict[str, dict] = {}
+    for q in alternatives:
+        if not isinstance(q, dict):
+            raise ValueError("Expected quote objects")
+        stay = q.get("kind") == "stay"
+        distance, point = q.get("distance_km"), q.get("point")
+        if "distance_km" in q or "point" in q:
+            if (
+                not stay
+                or not isinstance(point, str)
+                or not point.strip()
+                or type(distance) not in (float, int)
+                or not 0 <= distance <= 21000
+            ):
+                raise ValueError("Name a common point with straight-line distance_km")
+        cost, _ = _cost({k: v for k, v in q.items() if k not in ("point", "distance_km")})
+        key = q["id"]
+        if key in rows:
+            raise ValueError("Quote IDs must be unique")
+        costs[key], rows[key] = cost, q
+    if reference not in rows:
+        raise ValueError("Unknown reference ID")
+    base, amount = rows[reference], costs[reference]
+    controls = _SCOPE + ["provider"]
+    if base["kind"] == "stay":
+        controls += ["distance_km", "point"]
+    else:
+        controls += ["stops"]
+    changes, excluded = [], []
+    for key, q in rows.items():
+        if key == reference:
+            continue
+        cost = costs[key]
+        differences = [k for k in controls if q.get(k) != base.get(k)]
+        if (
+            cost is None
+            or amount is None
+            or differences != [preference]
+            or any(
+                r.get(preference) is None
+                or r.get("refund") not in ("free", "non_refundable")
+                or (r["kind"] != "stay" and (not r.get("cabin") or r.get("stops") is None))
+                for r in (q, base)
+            )
+            or bool(q["nights"]) != bool(base["nights"])
+        ):
+            excluded.append(
+                dict(
+                    id=key, differences=differences, unverified_cost=cost is None or amount is None
+                )
+            )
+            continue
+        diff = cost - amount
+        changes.append(
+            dict(
+                id=key,
+                before=base[preference],
+                after=q[preference],
+                total=float(cost),
+                delta=float(diff),
+                delta_pct=float(round(diff * 100 / amount, 4)),
+            )
+        )
+    return stamp_local(
+        dict(
+            evidence="caller_supplied",
+            reference=reference,
+            preference=preference,
+            currency=base["currency"],
+            basis=base["basis"],
+            alternatives=alternatives,
+            changes=changes,
+            excluded=excluded,
+        )
+    )
 
 
 def _cost(q: dict) -> tuple[Decimal | None, list[str]]:
