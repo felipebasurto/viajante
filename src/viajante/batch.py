@@ -13,7 +13,7 @@ from bisect import bisect_right
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from itertools import accumulate, product
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 
 from viajante.airports import is_known_iata, metro_of
 from viajante.control import (
@@ -47,6 +47,9 @@ from viajante.ratelimit import (
 from viajante.runtime import package_version
 from viajante.skiplagged import MIN_CALL_INTERVAL_SECONDS
 from viajante.storage import default_state_dir, exclusive_lock
+
+if TYPE_CHECKING:
+    from viajante.research import _Schedule
 
 SCHEMA = 1
 _FLIGHT = {
@@ -100,6 +103,8 @@ def _name(value: object, *, airport: bool) -> str:
 
 
 class _Grid:
+    schedule: _Schedule | None = None
+
     def __init__(self, spec: dict, *, saved: bool = False):
         self.hotel = "locations" in spec
         axes = {"locations", "landmarks"} if self.hotel else {"origins", "destinations"}
@@ -324,7 +329,7 @@ def _page(
         expired = expires is not None and expires <= now
         cell = dict(
             index=i,
-            params=grid.cell(i),
+            params=grid.schedule.params[i] if grid.schedule else grid.cell(i),
             state="expired" if expired else state,
             age_seconds=max(0, int(now - started)) if started is not None else None,
         )
@@ -352,7 +357,7 @@ def _page(
                     )
                 }
             )
-            if not grid.hotel:
+            if "routes" in cell["params"]:
                 cell["provider"] = "google_flights"
                 cell["requested_cabin"] = next(
                     (q["query"].get("cabin") for q in result["queries"] if q.get("query")), None
@@ -537,6 +542,10 @@ def _run(
         "WHERE state='failed' OR partial=1"
     )
     start = db.execute("SELECT coalesce(max(id)+1,0) FROM cells").fetchone()[0]
+    schedule = grid.schedule
+    if schedule:
+        schedule.restore(db, start)
+        budget = min(budget, schedule.remaining)
     if (
         start > grid.valid
         or db.execute("SELECT count(*) FROM cells").fetchone()[0] != start
@@ -547,18 +556,21 @@ def _run(
         raise ValueError("cursor exceeds allocated cells")
     if retry_cell is not None:
         row = db.execute("SELECT state,expires FROM cells WHERE id=?", (retry_cell,)).fetchone()
-        if not row or (
+        if schedule:
+            if not row or row[0] != "priced" or not budget:
+                raise ValueError("Recheck needs a priced cell and remaining budget")
+        elif not row or (
             row[0] not in ("uncertain", "failed") and (row[1] is None or row[1] > time.time())
         ):
             raise ValueError("retry_cell must be uncertain, failed or expired")
         start = retry_cell
     used = 0
     stopped = None
-    for i in range(start, grid.valid):
-        if used == budget:
+    for i in range(start, start + budget + 31):
+        if used == budget or i >= grid.valid:
             break
-        params = grid.cell(i)
-        day = params["check_in"] if grid.hotel else params["routes"][0].split(":")[1]
+        params = schedule.pick(i) if schedule else grid.cell(i)
+        day = params["check_in"] if "location" in params else params["routes"][0].split(":")[1]
         source = params.get("source", "google")
         try:
             checkpoint()
@@ -570,6 +582,8 @@ def _run(
                     stopped = "past_date"
                     break
                 with db:
+                    if schedule:
+                        schedule.reserve(db, i, params, sent=False)
                     db.execute("INSERT INTO cells(id,state) VALUES(?, 'past_date')", (i,))
                 continue
             if source != "google":
@@ -595,6 +609,8 @@ def _run(
         started = time.time()
         # Commit before crossing the network boundary. No automatic replay on lost ACK.
         with db:
+            if schedule:
+                schedule.reserve(db, i, params, sent=True)
             if retry_cell is not None:
                 # Preserve the last priced report even across several failed refreshes.
                 db.execute(
@@ -648,13 +664,18 @@ def _run(
                     i,
                 ),
             )
+        if schedule:
+            schedule.observe(i, result, expires)
         control = current_control()
         if control and control.progress:
             control.progress(f"[{used}/{budget}] batch")
         if blocked or result["error_code"] == "deadline" or (control and control.cut):
             stopped = "blocked" if blocked else "deadline"
             break
-    return _page(db, grid, plan, cursor, limit, full, used, stopped)
+    page = _page(db, grid, plan, cursor, limit, full, used, stopped)
+    if schedule:
+        schedule.finish(page, limit)
+    return page
 
 
 @controlled
