@@ -310,7 +310,7 @@ def _page(
     end = grid.valid - progress["unsearched"]
     if cursor > end:
         raise ValueError("cursor exceeds allocated cells")
-    cells = []
+    cells: list[dict] = []
     next_cursor = None
     condition = "AND state='priced' AND expires>:now" if plan["priced_only"] else ""
     for i, state, started, expires, data in db.execute(
