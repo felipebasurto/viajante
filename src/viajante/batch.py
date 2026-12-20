@@ -282,12 +282,13 @@ def _page(
         ("priced", "failed", "provider_empty", "filtered_out", "expired", "uncertain"), 0
     )
     partial = False
-    for state, incomplete, count in db.execute(
-        "SELECT CASE WHEN expires <= ? THEN 'expired' ELSE state END, partial, count(*) "
-        "FROM cells GROUP BY 1, 2",
+    for state, incomplete, count, expired_count in db.execute(
+        "SELECT state,partial,count(*),count(*) FILTER (WHERE expires <= ?) "
+        "FROM cells GROUP BY state,partial",
         (now,),
     ):
-        progress[state] += count
+        progress[state] += count - expired_count
+        progress["expired"] += expired_count
         partial |= bool(incomplete)
     progress["unsearched"] = grid.valid - sum(progress.values())
     end = grid.valid - progress["unsearched"]
@@ -364,8 +365,10 @@ def _page(
     answered = grid.valid - missing
     status, code, reason = "ok", None, None
     failure = db.execute(
-        "SELECT data FROM cells WHERE state='failed' OR partial=1 "
-        "ORDER BY blocked DESC,id DESC LIMIT 1"
+        "SELECT data FROM cells WHERE (state='failed' OR partial=1) "
+        "AND (expires IS NULL OR expires>?) "
+        "ORDER BY blocked DESC,state='failed' DESC,id DESC LIMIT 1",
+        (now,),
     ).fetchone()
     if failure and failure[0]:
         error = json.loads(failure[0])
@@ -457,6 +460,12 @@ def _run(
     if db.execute("SELECT batch_id FROM identity").fetchone() != (plan["batch_id"],):
         raise RuntimeError("Incompatible batch identity")
     db.execute("CREATE TABLE IF NOT EXISTS pace(source TEXT PRIMARY KEY, resume REAL)")
+    # Count and locate failures without scanning every saved report on each page.
+    db.execute("CREATE INDEX IF NOT EXISTS progress ON cells(state,partial,expires)")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS failures ON cells(blocked DESC,state='failed' DESC,id DESC) "
+        "WHERE state='failed' OR partial=1"
+    )
     start = db.execute("SELECT coalesce(max(id)+1,0) FROM cells").fetchone()[0]
     if cursor > start:
         raise ValueError("cursor exceeds allocated cells")
