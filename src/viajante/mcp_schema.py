@@ -240,11 +240,17 @@ def _nested(name: str, props: dict) -> None:
                 fields.update(_fields(number="total_cap", integer="rooms", object="hotel_filters"))
                 fields["nights"]["items"]["minimum"] = 1
                 fields["countries"] = dict(
-                    type="array", items=dict(type="string"), minItems=1, maxItems=32
+                    type="array",
+                    items=dict(type="string"),
+                    minItems=1,
+                    maxItems=32,
+                    description="Country codes or ['*'] for worldwide catalogue pages.",
                 )
+                fields["airport_cursor"] = dict(type="integer", minimum=0)
                 props["anywhere"].update(
                     _object(fields, "origins windows nights total_cap currency"),
                     oneOf=[{"required": ["destinations"]}, {"required": ["countries"]}],
+                    dependentRequired={"airport_cursor": ["countries"]},
                 )
             else:
                 props["research"].update(_object(fields, "origins destinations windows nights"))

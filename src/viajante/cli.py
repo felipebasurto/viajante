@@ -2121,8 +2121,8 @@ def _build_parser() -> argparse.ArgumentParser:
         (
             "search-anywhere",
             "Find return flights and stays under a quoted group cap",
-            "origins, destinations or countries, windows, nights, total_cap, currency, "
-            "rooms, hotel_filters, max_queries",
+            'origins, destinations or countries (["*"] worldwide), windows, nights, '
+            "total_cap, currency, rooms, hotel_filters, max_queries, airport_cursor",
         ),
     ):
         batch = sub.add_parser(name, help=help_text)
@@ -2387,10 +2387,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"{result['valid']} valid  {result['duplicates']} duplicates  "
                 f"{result['discarded']} discarded  {requests['min']}–{requests['max']} pages"
             )
+            if "catalog_size" in result:
+                print("Airports:", len(result["destinations"]), "of", result["catalog_size"])
+                if result["next_airport_cursor"] is not None:
+                    print("Next airport_cursor:", result["next_airport_cursor"])
             if "progress" in result:
                 print(result["status"], result["completeness"], result["error_code"] or "")
                 if "remaining_budget" in result:
                     print("Queries left:", result["remaining_budget"])
+                if "pending_stays" in result:
+                    print(
+                        "Pending stays:",
+                        result["pending_stays"],
+                        "Missing dates:",
+                        result["missing_stay_dates"],
+                    )
                 for trip in result.get("trips", []):
                     print(
                         trip["flight"]["route"],

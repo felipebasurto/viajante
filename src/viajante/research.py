@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from bisect import insort
+from collections import deque
 from datetime import date
 from decimal import Decimal
-from itertools import zip_longest
+from operator import itemgetter
 from typing import Mapping
 
-from viajante.airports import _by_code, _lookup_rank
+from viajante.airports import Airport, _by_code, _lookup_rank
 from viajante.batch import _Grid, _wave
 from viajante.control import controlled
 from viajante.mcp_handlers import _with_search_lock
@@ -251,7 +253,8 @@ class _Anywhere(_Schedule):
 
     def finish(self, page: dict, limit: int) -> None:
         super().finish(page, limit)
-        trips = []
+        trips: list[dict] = []
+        count = 0
         now = time.time()
         for flight in self.fresh():
             stay = self.stays.get(flight.get("stay", ()))
@@ -263,7 +266,9 @@ class _Anywhere(_Schedule):
                     continue
                 subtotal = Decimal(str(flight["price"])) + Decimal(str(hotel["total_price"]))
                 if subtotal <= self.total:
-                    trips.append(
+                    count += 1
+                    insort(
+                        trips,
                         dict(
                             flight=flight,
                             stay_cell=stay[0],
@@ -278,11 +283,14 @@ class _Anywhere(_Schedule):
                             taxes_included=None,
                             evidence="derived",
                             expires=min(stay[1], flight["expires"]),
-                        )
+                        ),
+                        key=itemgetter("quoted_total"),
                     )
+                    if len(trips) > limit:
+                        trips.pop()
         page.update(
-            trips=sorted(trips, key=lambda row: row["quoted_total"])[:limit],
-            trip_count=len(trips),
+            trips=trips,
+            trip_count=count,
             pending_stays=len(self.pending()),
             missing_stay_dates=self.missing_dates,
             stay_queries=self.grid.valid - self.flights,
@@ -316,22 +324,42 @@ def search_anywhere(
     filters = spec.pop("hotel_filters", {})
     if type(total) not in (float, int) or not 0 < total <= 10**12 or not spec.get("currency"):
         raise ValueError("Name total_cap and currency")
+    catalog: dict = {}
     if "countries" in spec:
         countries = spec.pop("countries")
+        offset = spec.pop("airport_cursor", 0)
+        groups: dict[str, list[Airport]] = {}
+        for airport in _by_code().values():
+            if airport.city and airport.country:
+                groups.setdefault(airport.country, []).append(airport)
+        worldwide = countries == ["*"]
         if (
             "destinations" in spec
             or not isinstance(countries, list)
             or not 1 <= len(countries) <= 32
-            or any(not isinstance(c, str) or len(c) != 2 for c in countries)
+            or (not worldwide and any(not isinstance(c, str) or c not in groups for c in countries))
         ):
-            raise ValueError("Use destinations or 1–32 country codes")
-        groups = [
-            sorted((a for a in _by_code().values() if a.country == c and a.city), key=_lookup_rank)
-            for c in dict.fromkeys(countries)
-        ]
-        if not all(groups):
-            raise ValueError("Unknown airport country")
-        spec["destinations"] = [a.iata for row in zip_longest(*groups) for a in row if a][:512]
+            raise ValueError("Use destinations, 1–32 country codes or countries=['*']")
+        keys = sorted(groups) if worldwide else list(dict.fromkeys(countries))
+        size = sum(len(groups[c]) for c in keys)
+        if type(offset) is not int or not 0 <= offset < size:
+            raise ValueError("airport_cursor outside catalogue")
+        # One airport per country per pass, without padding smaller countries.
+        pools = deque(sorted(groups[c], key=_lookup_rank, reverse=True) for c in keys)
+        targets = []
+        for n in range(min(offset + 512, size)):
+            pool = pools.popleft()
+            airport = pool.pop()
+            if n >= offset:
+                targets.append(airport.iata)
+            if pool:
+                pools.append(pool)
+        spec["destinations"] = targets
+        catalog = dict(
+            catalog_size=size,
+            airport_cursor=offset,
+            next_airport_cursor=offset + 512 if offset + 512 < size else None,
+        )
     cap = spec.pop("max_queries", 100)
     grid = _Grid(spec, saved=batch_id is not None)
     if grid.hotel or not min(grid.nights) or any(not _by_code()[d].city for d in grid.targets):
@@ -349,7 +377,7 @@ def search_anywhere(
         saved=batch_id is not None,
     )
     hotels = dict(hotel_grid.filters, **party, currency=hotel_grid.currency[""], source="google")
-    return _run(
+    result = _run(
         grid,
         {"anywhere_v1": anywhere, "targets": grid.targets},
         cap,
@@ -362,6 +390,7 @@ def search_anywhere(
         total,
         hotels,
     )
+    return result | catalog
 
 
 @controlled

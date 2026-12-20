@@ -812,7 +812,8 @@ def build_server():
         search=lambda kwargs: bool(kwargs["budget"]),
     )
     def search_anywhere():
-        """Plan offline with destinations or countries, one origin, party and positive length.
+        """Plan offline with destinations or countries (["*"] for worldwide), one origin,
+        party and positive length. next_airport_cursor starts a new airport page and plan.
         With batch_id and budget shop and save returns then local stays. Count both against
         max_queries. quoted_total is not final cost or proof of room capacity."""
 
@@ -825,7 +826,7 @@ def build_server():
     def meet_in_the_middle():
         """Local. Name groups of unique people, minor_digits and compatible group quotes.
         Add group, arrive_at and leave_at with offsets to each package. Stay dates must
-        match every group's local nights. Common hours exclude no transfer time."""
+        match every group's local nights. Common hours include transfer time."""
 
     @tool("Door to door", door_to_door_tool, network=False)
     def door_to_door():

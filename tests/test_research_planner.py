@@ -9,6 +9,7 @@ from unittest.mock import patch
 from test_batch import response
 from test_google_flights_public import _card
 from test_hotels import FakeSource, card
+from viajante.airports import _by_code
 from viajante.control import SearchCancelled
 from viajante.envelope import stamp_search
 from viajante.models import HotelPage
@@ -121,6 +122,17 @@ class Research(unittest.TestCase):
         with self.assertRaises(ValueError):
             research_optimizer(SPEC, budget=1)
         self.shop.assert_not_called()
+
+    def test_hundred_queries_restart_and_full_coverage(self):
+        spec = dict(SPEC, max_queries=100, windows=[[str(DAY), str(DAY + timedelta(days=49))]])
+        key = research_optimizer(spec)["batch_id"]
+        self.shop.return_value = priced(100)
+        for budget in (37, 63, 100):
+            result = research_optimizer(spec, batch_id=key, budget=budget)
+        self.assertEqual(result["remaining_budget"], 0)
+        self.assertEqual(result["progress"]["priced"], 100)
+        self.assertEqual(len({str(c) for c in self.shop.call_args_list}), 100)
+        self.assertEqual(self.shop.call_count, 100)
 
 
 class Anywhere(unittest.TestCase):
@@ -245,3 +257,20 @@ class Anywhere(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 search_anywhere(dict(self.spec, **change))
+
+    def test_worldwide_has_no_silent_cut_or_duplicate_airport(self):
+        spec = dict(self.spec, countries=["*"])
+        del spec["destinations"]
+        catalog = {a.iata for a in _by_code().values() if a.city and a.country}
+        seen = set()
+        while True:
+            plan = search_anywhere(spec)
+            self.assertEqual(plan["catalog_size"], len(catalog))
+            self.assertTrue(seen.isdisjoint(plan["destinations"]))
+            seen.update(plan["destinations"])
+            if plan["next_airport_cursor"] is None:
+                break
+            spec["airport_cursor"] = plan["next_airport_cursor"]
+        self.assertSetEqual(seen, catalog)
+        with self.assertRaises(ValueError):
+            search_anywhere(dict(spec, airport_cursor=len(catalog)))

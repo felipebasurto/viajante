@@ -83,8 +83,10 @@ with recheck=index, budget=1. Only matching journey IDs have deltas. A missing
 match is inconclusive. Use cursor=cell and full=true to read original evidence.
 
 search_anywhere takes anywhere: the same grid with positive nights, currency
-and total_cap for the group. Instead of destinations use countries (ISO alpha-2)
-for up to 512 catalogue airports. rooms and hotel_filters apply to Google stays.
+and total_cap for the group. Instead of destinations use countries (ISO alpha-2
+or ["*"] for worldwide). Pass next_airport_cursor as airport_cursor for another
+page of up to 512 airports with its own plan ID and budget. This catalogue does not
+prove service. rooms and hotel_filters apply to Google stays.
 Both flight and stay queries consume budget. Inspect pending_stays and progress.
 Trips pair a return package with the local nights between arrival and departure.
 quoted_total is arithmetic, not final cost. Verify fees, terms and room occupancy.
