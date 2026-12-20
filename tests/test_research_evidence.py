@@ -189,3 +189,30 @@ class ResearchEvidence(unittest.TestCase):
         self.assertIsNone(first["connection_protected"])
         self.assertIsNone(second["overnight"])
         self.assertIsNone(second["airport_change"])
+
+    def test_transfer_gap_uses_actual_instants_not_wall_clock_difference(self):
+        day = date(*_isolate.FROZEN_TODAY)
+        a = RawSegment(
+            destination="JFK",
+            arrival_date=day,
+            arrival="00:30",
+            arrival_timezone="America/New_York",
+        )
+        b = RawSegment(
+            origin="EWR",
+            departure_date=day,
+            departure="02:30",
+            departure_timezone="America/New_York",
+        )
+        for left, right, minutes in (
+            (a, b, 180),
+            (a, replace(b, departure="01:30"), None),
+            (replace(a, arrival="03:00"), b, None),
+            (a, replace(b, departure=None), None),
+        ):
+            [connection] = RawJourneyLeg(None, None, segments=(left, right)).to_dict()[
+                "connections"
+            ]
+            self.assertEqual(connection["connection_minutes"], minutes)
+            self.assertTrue(connection["airport_change"])
+            self.assertIsNone(connection["connection_protected"])

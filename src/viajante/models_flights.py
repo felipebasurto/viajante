@@ -383,16 +383,22 @@ class RawJourneyLeg:
     layovers: Tuple[RawLayover, ...] = ()
 
     def to_dict(self) -> Mapping[str, object]:
+        segments = [segment.to_dict() for segment in self.segments]
         payload: dict[str, object] = {
             "departure": self.departure,
             "arrival": self.arrival,
             "duration": self.duration,
             "stops": self.stops,
-            "segments": [segment.to_dict() for segment in self.segments],
+            "segments": segments,
             "layovers": [layover.to_dict() for layover in self.layovers],
         }
         connections = []
-        for a, b in pairwise(self.segments):
+        for i, (a, b) in enumerate(pairwise(self.segments)):
+            arrival = segment_instant(segments[i], "arrival")
+            departure = segment_instant(segments[i + 1], "departure")
+            minutes = None
+            if arrival and departure and departure >= arrival:
+                minutes = (departure - arrival).total_seconds() / 60
             overnight = None
             if (
                 a.arrival_timezone
@@ -408,6 +414,7 @@ class RawJourneyLeg:
                     if a.destination and b.origin
                     else None,
                     "overnight": overnight,
+                    "connection_minutes": minutes,
                     "connection_protected": None,
                 }
             )
