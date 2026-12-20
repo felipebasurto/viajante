@@ -375,6 +375,8 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 
 ## Tests and bench
 
+Replay the same recorded response through the affected parser and the public output. Check that a missing fare stays unknown and a failed fetch is distinguishable from a successful empty result.
+
 ```bash
 uv sync --locked
 uv run python -m unittest discover -s tests -v
