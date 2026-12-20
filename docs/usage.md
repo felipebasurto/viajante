@@ -507,7 +507,9 @@ Completed cells persist. `uncertain` means a request may have gone out;
 with `full`, never as current prices. Resuming skips all allocated cells.
 Only after an explicit decision, use `retry_cell` (`--retry-cell`) with
 `budget=1` for a failed, uncertain or expired cell; this replaces that cell.
-No past-date shopping. Changed specs, schemas or package versions do not
+If a date passes before its turn, a wave marks up to 31 such cells
+`past_date` without spending search budget. These cells were never shopped
+and keep coverage partial. Changed specs, schemas or package versions do not
 reuse a checkpoint. Keep local state private; checkpoints are not auto-deleted.
 
 ### Local price arithmetic

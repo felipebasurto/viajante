@@ -61,6 +61,29 @@ class Integrity(unittest.TestCase):
             self.wave(budget=1)
         self.assertEqual(self.fetch.call_count, 3)
 
+    def test_rollover_skips_unsent_past_day_without_spending_budget(self):
+        class Later(date):
+            @classmethod
+            def today(cls):
+                return START + timedelta(days=2)
+
+        self.wave(budget=1)
+        with patch("viajante.batch.date", Later):
+            page = self.wave(budget=1, cursor=1)
+            self.assertEqual(page["used"], 1)
+            self.assertEqual(page["next_index"], 3)
+            self.assertEqual(page["progress"]["past_date"], 1)
+            self.assertEqual(page["progress"]["unsearched"], 28)
+            skipped, sent = page["cells"]
+            self.assertEqual(skipped["state"], "past_date")
+            self.assertEqual(skipped["empty_reason"], "not_loaded")
+            self.assertIsNone(skipped["age_seconds"])
+            self.assertEqual(sent["params"]["routes"], [f"NRT-SYD:{Later.today()}"])
+            self.assertEqual(self.wave()["completeness"], "partial")
+            with self.assertRaises(ValueError):
+                self.wave(budget=1, retry_cell=1)
+        self.assertEqual(self.fetch.call_count, 2)
+
     def test_empty_page_has_no_price_and_future_work_is_not_a_provider_failure(self):
         page = self.wave(budget=1)
         self.assertEqual((page["status"], page["completeness"]), ("no_results", "partial"))

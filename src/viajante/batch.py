@@ -279,7 +279,8 @@ def _page(
 ) -> dict:
     now = time.time()
     progress = dict.fromkeys(
-        ("priced", "failed", "provider_empty", "filtered_out", "expired", "uncertain"), 0
+        ("priced", "failed", "provider_empty", "filtered_out", "expired", "uncertain", "past_date"),
+        0,
     )
     partial = False
     for state, incomplete, count, expired_count in db.execute(
@@ -304,8 +305,10 @@ def _page(
             index=i,
             params=grid.cell(i),
             state="expired" if expired else state,
-            age_seconds=max(0, int(now - started)),
+            age_seconds=max(0, int(now - started)) if started is not None else None,
         )
+        if not data:
+            cell.update(empty_reason="not_loaded", completeness="partial")
         if data:
             result = json.loads(data)
             cell.update(
@@ -371,7 +374,7 @@ def _page(
         stopped=stopped,
         progress=progress,
     )
-    missing = sum(progress[k] for k in ("failed", "uncertain", "expired", "unsearched"))
+    missing = grid.valid - sum(progress[k] for k in ("priced", "provider_empty", "filtered_out"))
     answered = grid.valid - missing
     status, code, reason = "ok", None, None
     failure = db.execute(
@@ -492,22 +495,31 @@ def _run(
         raise ValueError("cursor exceeds allocated cells")
     if retry_cell is not None:
         row = db.execute("SELECT state,expires FROM cells WHERE id=?", (retry_cell,)).fetchone()
-        if not row or (row[0] not in ("uncertain", "failed") and row[1] > time.time()):
+        if not row or (
+            row[0] not in ("uncertain", "failed") and (row[1] is None or row[1] > time.time())
+        ):
             raise ValueError("retry_cell must be uncertain, failed or expired")
         start = retry_cell
     used = 0
     stopped = None
-    for i in range(start, min(grid.valid, start + budget)):
+    for i in range(start, grid.valid):
+        if used == budget:
+            break
         params = grid.cell(i)
         day = params["check_in"] if grid.hotel else params["routes"][0].split(":")[1]
-        if day < date.today().isoformat():
-            if not used:
-                raise ValueError("Cannot shop a past date; read with budget=0")
-            stopped = "past_date"
-            break
         source = params.get("source", "google")
         try:
             checkpoint()
+            if day < date.today().isoformat():
+                if retry_cell is not None:
+                    raise ValueError("Cannot shop a past date; read with budget=0")
+                # Bound local work even when a large window elapsed between waves.
+                if i - start - used >= 31:
+                    stopped = "past_date"
+                    break
+                with db:
+                    db.execute("INSERT INTO cells(id,state) VALUES(?, 'past_date')", (i,))
+                continue
             if source != "google":
                 prior = db.execute("SELECT resume FROM pace WHERE source=?", (source,)).fetchone()
                 if prior and (wait := prior[0] - time.time()) > 0:
