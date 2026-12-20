@@ -54,7 +54,8 @@ def search_tradeoffs(alternatives: list[dict], *, reference: str, preference: Pr
                 not stay
                 or not isinstance(point, str)
                 or not point.strip()
-                or type(distance) not in (float, int)
+                or not isinstance(distance, (int, float))
+                or isinstance(distance, bool)
                 or not 0 <= distance <= 21000
             ):
                 raise ValueError("Name a common point with straight-line distance_km")
