@@ -23,6 +23,17 @@ _ROSTER = {"<date>": ["<person>"]}
 _PICK = {"evidence_id": "<offer.evidence.evidence_id>"}
 
 USES = {
+    "lookup_tariffs": Use(
+        "Read a locally imported public rate sheet, not availability.",
+        {"catalog": "gsa", "route": _PAIR, "departure_date": "<date>"},
+    ),
+    "compare_quotes": Use(
+        "Compare supplied prices, fees, time and stops within matching scopes.",
+        {"quotes": [{"id": "a", "provider": "<provider>", "kind": "one_way",
+                     "origin": "<origin>", "destination": "<destination>", "date": "<date>",
+                     "nights": 0, "adults": 1, "basis": "group", "currency": "<currency>",
+                     "amount": "<amount>"}], "reference": "a"},
+    ),
     "search_batch": Use(
         "Plan or resume a large flight or stay grid.",
         {"spec": {"origins": ["<origin>"], "destinations": ["<destination>"],
@@ -170,6 +181,7 @@ USES = {
 
 # Other valid forms stay off the always-loaded tool list.
 _VARIANTS = {
+    "lookup_tariffs": {"lodging": {"catalog": "banff"}},
     "search_batch": {
         "stay": {"spec": {"locations": ["<place>"], "currency": "<currency>",
                           "windows": [["<date>", "<last_date>"]], "nights": [3],

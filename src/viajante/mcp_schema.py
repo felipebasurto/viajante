@@ -113,7 +113,28 @@ def _nested(name: str, props: dict) -> None:
         _value(props["balances"])["items"] = _object(
             _fields(string="program", integer="balance"), "program balance"
         )
-    if name == "search_batch":
+    if name == "lookup_tariffs":
+        props["catalog"]["enum"] = ["gsa", "banff"]
+        _value(props["departure_date"])["format"] = "date"
+    elif name == "compare_quotes":
+        required = "id provider kind destination date basis currency nights adults amount"
+        fields = _fields(
+            string="id provider kind destination date basis currency origin location refund cabin",
+            integer="nights adults rooms priced_adults priced_rooms minutes stops",
+            number="amount extra_fees", boolean="taxes_included",
+        )
+        fields["date"]["format"] = "date"
+        fields["kind"]["enum"] = ["one_way", "package", "stay", "split"]
+        fields["basis"]["enum"] = ["group", "person"]
+        fields["cabin"]["enum"] = list(get_args(FlightCabin))
+        fields["refund"]["enum"] = ["free", "non_refundable", "conditional"]
+        optional = "priced_adults priced_rooms minutes stops extra_fees taxes_included refund cabin"
+        for field in optional.split():
+            fields[field] = {"anyOf": [fields[field], {"type": "null"}]}
+        props["quotes"].update(items=_object(fields, required), minItems=1, maxItems=256)
+        props["reference"]["description"] = "Quote ID for price differences."
+        props["combine_with"]["description"] = "Matching package or stay ID to add."
+    elif name == "search_batch":
         fields = _fields(string="currency", object="filters")
         for key in ("origins", "destinations", "locations", "providers"):
             fields[key] = {"type": "array", "items": {"type": "string"}, "minItems": 1}

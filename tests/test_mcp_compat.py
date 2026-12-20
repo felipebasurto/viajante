@@ -109,6 +109,8 @@ NETWORK_TOOLS = {
 WRITING_TOOLS = {"watch_price", "search_batch"}
 LOCAL_TOOLS = {
     "get_runtime_info",
+    "lookup_tariffs",
+    "compare_quotes",
     "combine_flights",
     "get_travel_memory",
     "lookup_airports",
@@ -295,6 +297,13 @@ class ToolMetadataTests(_StateDir):
             "price_history": {"route": "JFK-LHR"},
             "combine_flights": {"legs": [{"result_id": "expired"}] * 2},
             "get_travel_memory": {},
+            "lookup_tariffs": {"catalog": "banff"},
+            "compare_quotes": {
+                "quotes": [dict(id="q", provider="fixture", kind="one_way", origin="JFK",
+                                destination="LHR", date=FUTURE, nights=0, adults=1,
+                                basis="group", currency="USD", amount=100)],
+                "reference": "q",
+            },
             "lookup_airports": {"query": "NRT", "limit": 1},
             "lookup_transfers": {"program": "aeroplan", "points": 50000},
             "plan_stay_blocks": {"roster": {"2026-12-01": ["Ana"], "2026-12-02": ["Ana"]}},

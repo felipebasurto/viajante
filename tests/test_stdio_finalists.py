@@ -142,6 +142,9 @@ DEADLINE_ARGS = {
 
 EXPECTED_TOOLS = [
     "get_runtime_info",
+    "search_batch",
+    "lookup_tariffs",
+    "compare_quotes",
     "search_flights",
     "get_hotel_details",
     "search_dates",

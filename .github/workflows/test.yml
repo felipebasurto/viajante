@@ -81,6 +81,8 @@ jobs:
                       names = {tool.name for tool in tools.tools}
                       expected = {
                           "search_batch",
+                          "lookup_tariffs",
+                          "compare_quotes",
                           "search_flights",
                           "search_dates",
                           "search_flex",

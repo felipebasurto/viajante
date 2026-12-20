@@ -69,6 +69,19 @@ Check progress and cell state. An uncertain request may have been sent. Use
 retry_cell with budget=1 only on explicit request and never during a cooldown.
 Expired quotes are historical; failures and unsearched cells prove no absence.
 
+## Local prices
+
+lookup_tariffs reads local imports only. GSA coach fares are for eligible government
+travel, one person one way. Banff rates are for one oTENTik night; reservation fees
+are separate. Neither proves availability, retail eligibility or priced occupancy.
+
+compare_quotes takes caller-supplied rows, never ledger evidence. Use origin for flights,
+location and rooms for stays, and name the destination airport, date and nights.
+Pass priced_adults, priced_rooms, taxes_included, extra_fees in the same basis and
+currency, cabin and refund only if established. A null difference is not a tie.
+non_dominated considers complete price/minutes/stops triples within each scope.
+combine_with adds a compatible group package and stay, never a pair of one-ways.
+
 ## Install
 
 ```

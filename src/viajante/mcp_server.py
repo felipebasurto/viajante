@@ -34,6 +34,7 @@ from typing import (
 )
 
 from viajante.batch import search_batch_tool
+from viajante.comparison import compare_quotes_tool
 from viajante.control import SearchControl, active
 from viajante.envelope import (
     COMPLETENESS,
@@ -78,6 +79,7 @@ from viajante.models import EmptyReason
 from viajante.orchestration import classify_failure as classify_provider_failure
 from viajante.runtime import get_runtime_info as runtime_info
 from viajante.runtime import package_version
+from viajante.tariffs import lookup_tariffs_tool
 from viajante.watch import get_travel_memory_tool, price_history_tool, watch_price_tool
 
 _T = TypeVar("_T")
@@ -115,7 +117,7 @@ Tools: search_flights, search_batch, get_hotel_details, search_dates, search_fle
 search_hotels, search_hotel_rooms, search_trip, search_split_tickets, lookup_airports,
 search_hidden_city, compare_awards, lookup_transfers, validate_itinerary, recheck_offer,
 plan_stay_blocks, split_stay_costs, verify_answer, price_history, watch_price,
-get_runtime_info, combine_flights, get_travel_memory, get_guide.
+get_runtime_info, combine_flights, get_travel_memory, lookup_tariffs, compare_quotes, get_guide.
 
 Server instructions (the full guide is the viajante://guide resource):
 
@@ -765,6 +767,18 @@ def build_server():
         1–31 to shop a wave and save it locally. Zero budget reads only. Use cursor and
         full=true to recover reports. Never auto-retry uncertain cells or a block.
         Check progress; expired quotes are historical."""
+
+    @tool("Imported tariffs", lookup_tariffs_tool, network=False)
+    def lookup_tariffs():
+        """gsa needs route and departure_date (eligible official travel only).
+        banff gives one-night oTENTik rates, not a stay total. Install with viajante tariffs."""
+
+    @tool("Compare supplied quotes", compare_quotes_tool, network=False)
+    def compare_quotes():
+        """Supply reference ID. Flights need origin, stays location and rooms. Name a
+        destination airport for each. Omit unknowns. Only compare with priced_adults,
+        priced_rooms for stays, taxes_included=true, extra_fees (zero if proven), refund
+        and flight cabin. No FX, Skiplagged or one-way sums."""
 
     @tool("Search flights", search_flights_tool, network=True, ui_resource=APP_URI)
     def search_flights():

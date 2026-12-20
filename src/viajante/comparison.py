@@ -18,6 +18,12 @@ _FLIGHT = {"origin", "cabin", "minutes", "stops"}
 _STAY = {"location", "rooms", "priced_rooms"}
 
 
+def compare_quotes_tool(
+    quotes: list[dict[str, object]], *, reference: str, combine_with: str | None = None
+) -> Mapping[str, object]:
+    return compare_quotes(quotes, reference=reference, combine_with=combine_with)
+
+
 def _cost(q: dict) -> tuple[Decimal | None, list[str]]:
     stay = q.get("kind") == "stay"
     fields = (

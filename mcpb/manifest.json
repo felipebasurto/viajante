@@ -42,6 +42,14 @@
       "description": "Plan or resume a large flight or stay grid."
     },
     {
+      "name": "lookup_tariffs",
+      "description": "Read a locally imported public rate sheet, not availability."
+    },
+    {
+      "name": "compare_quotes",
+      "description": "Compare supplied prices, fees, time and stops within matching scopes."
+    },
+    {
       "name": "search_flights",
       "description": "Get flight offers for named routes and travel dates."
     },

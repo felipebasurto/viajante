@@ -35,6 +35,7 @@ def fill(template):
         "person": "Ana",
         "watch_name": "test",
         "property": "Fixture",
+        "provider": "Fixture",
         "offer.selection_id": "sel_test",
         "offer.evidence.evidence_id": "gf_test",
         "first_result_id": "result_first",
@@ -182,6 +183,8 @@ class ToolChoiceTests(_StateDir):
                     mcp_handlers.check_search_params(handler, args)
             for name in (
                 "lookup_airports",
+                "compare_quotes",
+                "lookup_tariffs",
                 "plan_stay_blocks",
                 "split_stay_costs",
                 "compare_awards",
