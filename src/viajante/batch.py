@@ -8,9 +8,10 @@ import math
 import sqlite3
 import threading
 import time
+from bisect import bisect_right
 from contextlib import closing
 from datetime import date, timedelta
-from itertools import product
+from itertools import accumulate, product
 from typing import Mapping
 
 from viajante.airports import is_known_iata, metro_of
@@ -113,6 +114,8 @@ class _Grid:
             raise ValueError("Return date out of range")
         self.days = sorted(set(days))
         self.nights = sorted(set(nights))
+        self.offsets = {n: timedelta(n) for n in self.nights}
+        self.iso = {day: day.isoformat() for day in self.days}
         allowed = ("google", "booking", "skiplagged") if self.hotel else ("google",)
         if any(p not in allowed for p in providers):
             raise ValueError("Unsupported providers for this batch")
@@ -158,16 +161,21 @@ class _Grid:
         if "skiplagged" in providers and self.currency[""] != "USD":
             raise ValueError("Skiplagged quotes USD only")
         self.width = math.prod(map(len, (self.days, self.nights, self.parties, self.providers)))
-        self.counts = [len(self._destinations(o)) for o in self.origins]
-        self.valid = sum(self.counts) * self.width
+        # Store only same-metro exclusions; all origins share one destination axis.
+        excluded: dict[str, list[int]] = {}
+        if not self.hotel:
+            for i, dest in enumerate(self.targets):
+                excluded.setdefault(metro_of(dest) or dest, []).append(i)
+        self.skip = [excluded.get(metro_of(o) or o, []) for o in self.origins]
+        self.ends = list(accumulate(len(self.targets) - len(skip) for skip in self.skip))
+        self.valid = self.ends[-1] * self.width
         self.raw = math.prod(
             len(a) for a in (origins or [""], targets, days, nights, parties, providers)
         )
         self.distinct = len(self.origins) * len(self.targets) * self.width
         # Provider checks depend on party, source and trip kind, not on each date.
         if self.valid:
-            origin = next(o for o, count in zip(self.origins, self.counts, strict=True) if count)
-            target = self._destinations(origin)[0]
+            origin, target = self._route(0)
             for party, source, length in product(
                 self.parties, self.providers, {min(nights), max(nights)}
             ):
@@ -176,21 +184,19 @@ class _Grid:
                     search_hotels_tool if self.hotel else search_flights_tool, params
                 )
 
-    def _destinations(self, origin: str) -> list[str]:
-        if self.hotel:
-            return self.targets
-        return [d for d in self.targets if (metro_of(d) or d) != (metro_of(origin) or origin)]
+    def _route(self, route: int) -> tuple[str, str]:
+        i = bisect_right(self.ends, route)
+        target = route - (self.ends[i - 1] if i else 0)
+        for skipped in self.skip[i]:
+            if skipped > target:
+                break
+            target += 1
+        return self.origins[i], self.targets[target]
 
     def cell(self, index: int) -> dict:
         """Random access to product order, including after a restart."""
         route, rest = divmod(index, self.width)
-        for origin, count in zip(self.origins, self.counts, strict=True):
-            if route < count:
-                target = self._destinations(origin)[route]
-                break
-            route -= count
-        else:
-            raise ValueError("Cell outside the batch")
+        origin, target = self._route(route)
         rest, provider = divmod(rest, len(self.providers))
         rest, party = divmod(rest, len(self.parties))
         day, length = divmod(rest, len(self.nights))
@@ -206,12 +212,15 @@ class _Grid:
     def _params(
         self, origin: str, dest: str, day: date, nights: int, party: dict, source: str
     ) -> dict:
-        common = dict(self.filters, **party, currency=self.currency[origin])
-        end = day + timedelta(nights)
+        common = self.filters | party
+        common["currency"] = self.currency[origin]
+        start = self.iso[day]
+        end = (day + self.offsets[nights]).isoformat()
         if self.hotel:
-            return dict(common, location=dest, check_in=str(day), check_out=str(end), source=source)
-        route = f"{origin}-{dest}:{day}" + (f":{end}" if nights else "")
-        return dict(common, routes=[route], trip="rt" if nights else "one-way", fetch="sweep")
+            return dict(common, location=dest, check_in=start, check_out=end, source=source)
+        route = f"{origin}-{dest}:{start}" + (f":{end}" if nights else "")
+        common.update(routes=[route], trip="rt" if nights else "one-way", fetch="sweep")
+        return common
 
     def plan(self, spec: dict) -> dict:
         version = package_version()
