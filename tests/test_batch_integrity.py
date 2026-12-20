@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_batch import START, WINDOW, response
 from viajante import search_batch
-from viajante.control import SearchCancelled
+from viajante.control import SearchCancelled, SearchDeadline
 from viajante.envelope import stamp_search
 
 
@@ -129,3 +129,18 @@ class Integrity(unittest.TestCase):
             self.assertNotIn("historical_result", self.wave()["cells"][0])
             self.assertEqual(self.wave(priced_only=True)["cells"], [])
         self.assertEqual(self.fetch.call_count, 3)
+
+    def test_deadline_classification_survives_an_empty_price_page(self):
+        self.fetch.side_effect = [SearchDeadline(), response("currency_mismatch")]
+        wave = self.wave(budget=2)
+        self.assertEqual(wave["used"], 1)
+        for page in (wave, self.wave(priced_only=True), self.wave(cursor=1)):
+            self.assertEqual(page["error_code"], "deadline")
+            self.assertEqual(page["empty_reason"], "not_loaded")
+            self.assertEqual(page["completeness"], "partial")
+            self.assertEqual(page["status"], "timeout")
+        self.wave(budget=1)
+        brief = self.wave(priced_only=True)
+        self.assertEqual(brief["error_code"], "currency_mismatch")
+        self.assertEqual(brief["empty_reason"], "not_loaded")
+        self.assertEqual(self.fetch.call_count, 2)

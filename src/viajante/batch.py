@@ -450,7 +450,7 @@ def _page(
             status = "rate_limited"
         for key in ("retry_after", "retry_after_seconds"):
             plan[key] = plan["cooldown"].get(key)
-    elif stopped == "deadline":
+    elif stopped == "deadline" or code == "deadline":
         code = "deadline"
         if not progress["priced"]:
             status = "timeout"
