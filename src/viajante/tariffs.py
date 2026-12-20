@@ -117,6 +117,11 @@ def _banff(text: str) -> dict:
     title = doc.css_first("title")
     if not title or title.text(strip=True) != "Fees - Banff National Park":
         raise ValueError("Wrong park")
+    source = doc.css_first('meta[property="og:url"]')
+    if source and source.attributes.get("content") != CATALOGS["banff"]:
+        raise ValueError("Conflicting park source")
+    modified = doc.css_first('meta[name="dcterms.modified"]')
+    updated = modified.attributes.get("content") if modified else None
     rates: list[dict] = []
     fees: list[dict] = []
     for table in doc.css("h4 + table"):
@@ -147,9 +152,13 @@ def _banff(text: str) -> dict:
     return dict(
         provider="Parks Canada",
         publication=title.text(strip=True),
+        publication_modified=date.fromisoformat(updated).isoformat() if updated else None,
         price_basis="per_unit_one_night",
         currency="CAD",
         taxes="included",
+        taxes_basis="reservation_policy",
+        reservation_fee_basis="per_accommodation_per_stay",
+        reservation_fee_refundable=False,
         service_fees=fees or None,
         rates=rates,
         free_cancellation=None,

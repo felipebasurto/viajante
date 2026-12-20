@@ -575,8 +575,11 @@ also accepts `import_file=Path(...)`. MCP `lookup_tariffs` only reads:
 observation. The hash identifies the file, not its authenticity.
 GSA coach fares are **eligible official travel only**, USD per person one
 way; domestic fares omit some charges. Parks Canada oTENTik rates are CAD
-per unit for one night with separate service fees, not a total or a capacity
-claim. Neither import confirms inventory or a bookable quote.
+per unit for one night. Its [reservation policy](https://parks.canada.ca/termes-terms/reservation)
+includes applicable taxes and specifies a separate non-refundable reservation
+fee per accommodation per stay. That is not the unit's cancellation policy.
+`publication_modified` dates the page, not the stay or price. Neither import
+confirms inventory, occupancy or a bookable quote.
 
 ## Dates and flexible travel
 

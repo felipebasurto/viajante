@@ -59,6 +59,10 @@ class Tariffs(unittest.TestCase):
     def test_hut_night_and_booking_fee_are_not_a_stay_total(self):
         report = self.load("banff", BANFF)
         self.assertEqual(report, lookup_tariffs("banff"))
+        self.assertIsNone(report["publication_modified"])
+        self.assertEqual(report["taxes_basis"], "reservation_policy")
+        self.assertFalse(report["reservation_fee_refundable"])
+        self.assertIsNone(report["free_cancellation"])
         self.assertEqual(report["currency"], "CAD")
         self.assertEqual(report["rates"][0]["amount"], 147.5)
         self.assertEqual(report["service_fees"][0]["amount"], 11.5)
@@ -67,6 +71,18 @@ class Tariffs(unittest.TestCase):
         self.assertNotIn("total_price", report["rates"][0])
         with self.assertRaises(ValueError):
             lookup_tariffs("banff", route="BOS-DCA")
+
+    def test_publication_date_is_not_a_quote_timestamp(self):
+        tag = '<meta name="dcterms.modified" content="2026-02-12">'
+        report = self.load("banff", tag + BANFF)
+        self.assertEqual(report["publication_modified"], "2026-02-12")
+        self.assertIsNone(report["observed_at"])
+        wrong = self.root / "wrong"
+        wrong.write_text('<meta property="og:url" content="https://example.org/other">' + BANFF)
+        self.assertEqual(
+            lookup_tariffs("banff", import_file=wrong)["error_code"], "catalog_unreadable"
+        )
+        self.assertEqual(lookup_tariffs("banff"), report)
 
     def test_bad_import_cannot_replace_a_readable_one(self):
         self.load("banff", BANFF)
