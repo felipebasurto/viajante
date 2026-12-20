@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import random
 import sqlite3
 import threading
 import time
@@ -21,6 +22,7 @@ from viajante.control import (
     checkpoint,
     controlled,
     current_control,
+    interruptible_sleep,
 )
 from viajante.envelope import stamp_local, stamp_search
 from viajante.mcp_handlers import (
@@ -31,9 +33,17 @@ from viajante.mcp_handlers import (
     search_hotels_tool,
 )
 from viajante.mcp_handlers import execute_batch_cell as _shop
-from viajante.models_common import ISO_4217_CODES
+from viajante.models_common import ISO_4217_CODES, SearchError, SearchErrorCode
+from viajante.orchestration import inter_query_delay_seconds
 from viajante.quote import resolve_quote_currency
+from viajante.ratelimit import (
+    GOOGLE_RATE_LIMIT_FILE,
+    SKIPLAGGED_RATE_LIMIT_FILE,
+    rate_limit_advice,
+    rate_limit_status,
+)
 from viajante.runtime import package_version
+from viajante.skiplagged import MIN_CALL_INTERVAL_SECONDS
 from viajante.storage import default_state_dir, exclusive_lock
 
 SCHEMA = 1
@@ -45,6 +55,10 @@ _FLIGHT = {
     "airlines": str,
     "exclude_airlines": str,
     "alliance": str,
+    "include_airports": str,
+    "exclude_airports": str,
+    "less_emissions": bool,
+    "hide_separate_tickets": bool,
     "via": str,
     "exclude_via": str,
     "depart_after": str,
@@ -306,6 +320,8 @@ def _page(
                     )
                 }
             )
+            if not grid.hotel:
+                cell["provider"] = "google_flights"
             if full:
                 cell["result"] = result
             elif not expired:
@@ -317,10 +333,20 @@ def _page(
                             "total_price",
                             "title",
                             "airline",
-                            "duration_minutes",
-                            "stops",
+                            "duration_hours",
+                            "stops_count",
+                            "priced_adults",
+                            "cancellation_evidence",
+                            "distance_km",
+                            "provider_id",
+                            "link_context",
                         )
                         if k in offer
+                    }
+                    | {
+                        k: v
+                        for k, v in (offer.get("evidence") or {}).items()
+                        if k in ("evidence_id", "link_precision")
                     }
                     for q in result["queries"]
                     for offer in q.get("offers", [])
@@ -349,7 +375,13 @@ def _page(
         )
         if not progress["priced"] and progress["failed"]:
             status = error["status"]
-    if stopped == "deadline":
+    if "cooldown" in plan:
+        code = "blocked"
+        if not progress["priced"]:
+            status = "rate_limited"
+        for key in ("retry_after", "retry_after_seconds"):
+            plan[key] = plan["cooldown"].get(key)
+    elif stopped == "deadline":
         code = "deadline"
         if not progress["priced"]:
             status = "timeout"
@@ -363,7 +395,9 @@ def _page(
             reason = "filtered_out" if progress["filtered_out"] else "provider_empty"
     incomplete = partial or missing > 0 or stopped == "deadline"
     done = "partial" if incomplete else "complete"
-    if not answered and status in ("blocked", "rate_limited", "failed") and progress["failed"]:
+    if not answered and (
+        status in ("blocked", "rate_limited") or (status == "failed" and progress["failed"])
+    ):
         done = "blocked"
     envelope = stamp_local(
         {}, status=status, completeness=done, error_code=code, empty_reason=reason
@@ -422,6 +456,7 @@ def _run(
         raise RuntimeError("Incompatible batch schema")
     if db.execute("SELECT batch_id FROM identity").fetchone() != (plan["batch_id"],):
         raise RuntimeError("Incompatible batch identity")
+    db.execute("CREATE TABLE IF NOT EXISTS pace(source TEXT PRIMARY KEY, resume REAL)")
     start = db.execute("SELECT coalesce(max(id)+1,0) FROM cells").fetchone()[0]
     if cursor > start:
         raise ValueError("cursor exceeds allocated cells")
@@ -433,15 +468,40 @@ def _run(
     used = 0
     stopped = None
     for i in range(start, min(grid.valid, start + budget)):
+        params = grid.cell(i)
+        source = params.get("source", "google")
         try:
             checkpoint()
+            if source != "google":
+                prior = db.execute("SELECT resume FROM pace WHERE source=?", (source,)).fetchone()
+                if prior and (wait := prior[0] - time.time()) > 0:
+                    interruptible_sleep(wait)
+                    checkpoint()
         except SearchDeadline:
             stopped = "deadline"
             break
-        params = grid.cell(i)
+        if source != "booking":
+            file = GOOGLE_RATE_LIMIT_FILE if source == "google" else SKIPLAGGED_RATE_LIMIT_FILE
+            if pause := rate_limit_status(file=file):
+                stopped = "blocked"
+                plan["cooldown"] = SearchError(
+                    SearchErrorCode.BLOCKED,
+                    rate_limit_advice(pause, sent=False, provider=source.capitalize()),
+                    rate_limited=True,
+                    retry_until=pause["until"],
+                    diagnostics={"request_sent": False, "attempts": 0},
+                ).to_dict()
+                break
         started = time.time()
         # Commit before crossing the network boundary. No automatic replay on lost ACK.
         with db:
+            if source != "google":
+                delay = (
+                    inter_query_delay_seconds(random)
+                    if source == "booking"
+                    else MIN_CALL_INTERVAL_SECONDS
+                )
+                db.execute("INSERT OR REPLACE INTO pace VALUES(?,?)", (source, started + delay))
             db.execute(
                 "INSERT OR REPLACE INTO cells(id,state,started) VALUES(?, 'uncertain',?)",
                 (i, started),
@@ -468,6 +528,8 @@ def _run(
             result["error_code"] == "blocked" or result["retry_after"] is not None
         )
         with db:
+            if source != "google":
+                db.execute("UPDATE pace SET resume=? WHERE source=?", (time.time() + delay, source))
             db.execute(
                 "UPDATE cells SET state=?,expires=?,partial=?,blocked=?,data=? WHERE id=?",
                 (

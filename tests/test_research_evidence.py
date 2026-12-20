@@ -1,13 +1,63 @@
 import _isolate  # noqa: F401
+import os
+import tempfile
 import unittest
 from dataclasses import replace
 from datetime import date, datetime, timedelta
+from unittest.mock import patch
 
-from test_hotels import _two_stays, card
-from viajante.models import OfferEvidence, RawJourneyLeg, RawSegment
+from test_hotels import FakeSource, _two_stays, card
+from viajante import search_batch
+from viajante.models import HotelPage, OfferEvidence, RawJourneyLeg, RawSegment
 
 
 class ResearchEvidence(unittest.TestCase):
+    def test_ski_grid_filters_actual_occupancy_and_radius_without_claiming_access(self):
+        day = str(date(*_isolate.FROZEN_TODAY) + timedelta(days=80))
+        # Arbitrary test points, not coordinates for any real resort or lift.
+        spec = dict(
+            locations=["Astún", "Grau Roig", "Saint-Lary-Soulan", "Pradollano", "La Mongie"],
+            windows=[[day, day]],
+            nights=[7],
+            currency="EUR",
+            parties=[dict(adults=a, rooms=r) for a in (2, 6) for r in (1, 2)],
+            filters=dict(
+                near={"lat": 44, "lng": 1},
+                max_distance_km=2,
+                entire_home=True,
+                free_cancellation=True,
+            ),
+        )
+        pages = []
+        for _ in spec["locations"]:
+            for p in spec["parties"]:
+                match = replace(card(), latitude=44.01, longitude=1, priced_adults=p["adults"])
+                pages.append(
+                    HotelPage(
+                        cards=(
+                            match,
+                            replace(match, title="Too far", latitude=44.1),
+                            replace(match, title="Mismatched", priced_adults=1),
+                            replace(match, title="Prepaid", details="Non-refundable"),
+                        )
+                    )
+                )
+        source = FakeSource(pages)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, VIAJANTE_STATE_DIR=tmp),
+            patch("viajante.hotels.GoogleHotelsSource", return_value=source),
+        ):
+            key = search_batch(spec)["batch_id"]
+            page = search_batch(spec, batch_id=key, budget=20, limit=20, full=True)
+        self.assertEqual(page["progress"]["priced"], 20)
+        for cell in page["cells"]:
+            [offer] = cell["result"]["queries"][0]["offers"]
+            self.assertEqual(offer["priced_adults"], cell["params"]["adults"])
+            self.assertLess(offer["distance_km"], 2)
+            self.assertNotIn("selection_id", offer)
+            self.assertNotIn("ski_in", offer)
+
     def test_same_name_and_price_do_not_establish_identity_or_equal_terms(self):
         bare = card(address=None, link=None)
         matrix = _two_stays([bare, bare], [bare]).to_dict()

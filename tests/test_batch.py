@@ -16,6 +16,7 @@ from viajante.control import SearchCancelled, SearchDeadline
 from viajante.envelope import stamp_search
 from viajante.mcp_errors import SearchInProgress
 from viajante.mcp_handlers import _SEARCH_LOCK
+from viajante.ratelimit import note_rate_limited
 
 START = date(*_isolate.FROZEN_TODAY) + timedelta(days=90)
 WINDOW = [str(START), str(START + timedelta(days=30))]
@@ -176,3 +177,50 @@ class Waves(unittest.TestCase):
         with self.assertRaises(ValueError):
             search_batch(dict(self.spec, nights=[7]), batch_id=self.key, budget=1)
         self.fetch.assert_not_called()
+
+    def test_recorded_cooldown_keeps_cell_unsearched(self):
+        note_rate_limited(retry_after=90)
+        page = self.wave(budget=2)
+        self.assertEqual((page["used"], page["stopped"]), (0, "blocked"))
+        self.assertEqual(page["progress"]["unsearched"], 31)
+        self.assertEqual(page["status"], "rate_limited")
+        self.assertGreater(page["retry_after_seconds"], 0)
+        self.fetch.assert_not_called()
+
+    def test_booking_waits_across_waves_and_does_not_allocate_on_deadline(self):
+        spec = dict(
+            locations=["Pradollano"],
+            windows=[WINDOW],
+            nights=[3],
+            providers=["booking"],
+            currency="EUR",
+        )
+        key = search_batch(spec)["batch_id"]
+        search_batch(spec, batch_id=key, budget=1)
+        with patch("viajante.batch.interruptible_sleep", side_effect=SearchDeadline()) as wait:
+            page = search_batch(spec, batch_id=key, budget=2)
+        self.assertGreater(wait.call_args.args[0], 4)
+        self.assertEqual((page["used"], page["stopped"]), (0, "deadline"))
+        self.assertEqual(page["progress"]["unsearched"], 30)
+        self.assertEqual(self.fetch.call_count, 1)
+
+    def test_compact_flight_matches_original(self):
+        offer = dict(
+            airline="fixture",
+            duration_hours=9,
+            stops_count=1,
+            price=123,
+            evidence={"source": "google_flights", "evidence_id": "gf_test"},
+        )
+        self.fetch.return_value = stamp_search(
+            dict(currency="EUR", queries=[dict(status="ok", query={}, offers=[offer], raw_count=1)])
+        )
+        cell = self.wave(budget=1)["cells"][0]
+        self.assertEqual(cell["provider"], "google_flights")
+        short = cell["offers"][0]
+        self.assertEqual((short["duration_hours"], short["stops_count"]), (9, 1))
+        self.assertEqual(short["evidence_id"], "gf_test")
+        self.assertEqual(
+            self.wave(full=True)["cells"][0]["result"]["queries"][0]["offers"], [offer]
+        )
+        self.fetch.assert_called_once()

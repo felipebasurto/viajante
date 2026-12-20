@@ -8,7 +8,7 @@ import threading
 import time
 from contextvars import ContextVar
 from datetime import date
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Literal, Mapping, Optional, Sequence
 
 from viajante.adaptive import budget_candidates
 from viajante.airports import lookup_airports, metro_members, parse_exclude_regions
@@ -114,7 +114,9 @@ _CACHE_LOCK = threading.Lock()
 CACHE_SECONDS = 300.0
 _CACHE: dict[tuple[str, str], tuple[float, Snapshot]] = {}
 # Only cacheable searches hand their snapshot to the wrapper. Watches bypass it.
-_PENDING: ContextVar[Optional[list[Snapshot]]] = ContextVar("pending_snapshot", default=None)
+_PENDING: ContextVar[list[Snapshot] | Literal[False] | None] = ContextVar(
+    "pending_snapshot", default=None
+)
 
 
 _SPLIT_NOT_OFFER_KEYS = frozenset({"via", "exclude_airports", "include_airports"})
@@ -168,7 +170,7 @@ def check_search_params(tool, params: Mapping[str, object]) -> None:
 def execute_batch_cell(params: dict) -> dict:
     """A batch holds the search lock; its on-disk results aren't live ledger entries."""
     tool = search_flights_tool if "routes" in params else search_hotels_tool
-    token = _PENDING.set([])
+    token = _PENDING.set(False)
     try:
         return tool.prepare(**params)()
     finally:
@@ -197,8 +199,10 @@ def _with_search_lock(fn):
 
 def _owned(payload: dict, report=None) -> dict:
     check_cancelled()
-    selections = selection_records(payload, report)
     pending = _PENDING.get()
+    if pending is False:  # A durable batch cannot issue process-local selection IDs.
+        return payload
+    selections = selection_records(payload, report)
     if pending is None:
         record(payload, selections=selections, cancelled=check_cancelled)
     else:
