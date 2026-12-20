@@ -66,6 +66,25 @@ def _stamp_google_flights_urls(
     return replace(result, google_flights_url=query_url)
 
 
+def _journey_id(legs: list[dict], trip: Trip) -> str | None:
+    """A schedule key, independent of the seller, price, terms and query URL."""
+    if len(legs) != len(trip.legs):
+        return None
+    paths = []
+    for leg in legs:
+        path = []
+        for segment in leg["segments"]:
+            number = "".join((segment.get("flight_number") or "").upper().split())
+            key = (number, segment["origin"], segment["destination"], segment.get("departure_utc"))
+            if not all(key):
+                return None
+            path.append(key)
+        if not path:
+            return None
+        paths.append(path)
+    return "journey_" + hashlib.sha256(json.dumps(paths).encode()).hexdigest()[:24]
+
+
 def _stamp_offer_evidence(
     result: QueryResult,
     *,
@@ -80,6 +99,7 @@ def _stamp_offer_evidence(
     def stamp(offer: FlightOffer) -> FlightOffer:
         offer_data = dict(offer.to_dict(currency))
         offer_data.pop("evidence", None)
+        legs = offer_data["legs"]
         canonical = json.dumps(
             {"query": query, "currency": currency, "offer": offer_data},
             ensure_ascii=True,
@@ -93,6 +113,7 @@ def _stamp_offer_evidence(
             offer,
             evidence=OfferEvidence(
                 evidence_id=f"gf_{hashlib.sha256(canonical).hexdigest()[:24]}",
+                journey_id=_journey_id(legs, result.query) if isinstance(legs, list) else None,
                 query=query,
                 currency=currency,
                 retrieved_at=retrieved_at,

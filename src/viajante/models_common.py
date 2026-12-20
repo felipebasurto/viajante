@@ -295,6 +295,7 @@ class OfferEvidence:
     url_kind: UrlEvidenceKind
     source: Literal["google_flights"] = "google_flights"
     outbound_selected: bool = False
+    journey_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.evidence_id.strip():
@@ -317,6 +318,7 @@ class OfferEvidence:
             retrieved_at = retrieved_at.astimezone(timezone.utc).replace(tzinfo=None)
         return {
             "evidence_id": self.evidence_id,
+            "journey_id": self.journey_id,
             "source": self.source,
             "query": dict(self.query),
             "currency": self.currency,

@@ -2259,14 +2259,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(result["status"], result["completeness"], result["error_code"] or "")
                 print("  ".join(f"{n} {k}" for k, n in result["progress"].items()))
                 for cell in result["cells"]:
+                    params = cell["params"]
+                    route = (
+                        params["routes"][0]
+                        if "routes" in params
+                        else f"{params['location']} {params['check_in']}–{params['check_out']}"
+                        f" {params['rooms']} room(s)"
+                    )
                     print(
                         cell["index"],
                         cell["state"],
+                        cell.get("provider") or "",
+                        route,
+                        params["adults"],
+                        "adult(s)",
                         cell.get("currency") or "",
                         cell.get("error_code") or "",
                     )
+                    if cell["state"] == "priced":
+                        for query in cell.get("result", {}).get("queries", [cell]):
+                            for offer in query.get("offers", []):
+                                print(
+                                    "  ",
+                                    offer.get("price", offer.get("total_price")),
+                                    offer.get("airline") or offer.get("title") or "",
+                                    offer.get("departure") or "",
+                                    offer.get("arrival") or "",
+                                )
                 if result["next_cursor"] is not None:
                     print("Next cursor:", result["next_cursor"])
+                if result["next_index"] is not None:
+                    print("Next unsearched index:", result["next_index"])
                 if result["retry_after"]:
                     print("Retry after:", result["retry_after"])
                 return 2 if result["status"] not in ("ok", "no_results") else 0

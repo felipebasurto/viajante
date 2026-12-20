@@ -44,6 +44,7 @@ from viajante.models import (
     format_money,
 )
 from viajante.models_flights import Recommendation
+from viajante.models_hotels import property_key
 from viajante.models_split import MAX_OTHER_CURRENCY_ROWS, TIMING_UNPROVEN_NOTE, SplitReport
 from viajante.parsers import clock_minutes as _clock_minutes
 from viajante.trip import (
@@ -544,16 +545,10 @@ def _print_hotel_offer_details(
         print(f"    {units}")
 
 
-def _hotel_offer_identity(offer: HotelOffer) -> Tuple[str, str]:
-    title = " ".join(offer.title.split()).casefold()
-    address = " ".join((offer.address or "").split()).casefold()
-    return (title, address)
-
-
-def _cheapest_by_identity(offers: Sequence[HotelOffer]) -> dict[Tuple[str, str], HotelOffer]:
-    chosen: dict[Tuple[str, str], HotelOffer] = {}
+def _cheapest_by_identity(offers: Sequence[HotelOffer]) -> dict[object, HotelOffer]:
+    chosen: dict[object, HotelOffer] = {}
     for offer in offers:
-        key = _hotel_offer_identity(offer)
+        key = property_key(offer) or object()  # Unidentified rows cannot join either side.
         current = chosen.get(key)
         if current is None or offer.total_price < current.total_price:
             chosen[key] = offer
@@ -567,7 +562,7 @@ def _join_cancellation_rows(
     free_map = _cheapest_by_identity(free_offers)
     open_map = _cheapest_by_identity(open_offers)
     rows: list[Tuple[HotelOffer, Optional[HotelOffer], Optional[HotelOffer]]] = []
-    for key in set(free_map) | set(open_map):
+    for key in dict.fromkeys((*free_map, *open_map)):
         free_offer = free_map.get(key)
         open_offer = open_map.get(key)
         sample = free_offer or open_offer
@@ -603,7 +598,13 @@ def _print_cancellation_compare(
         if free_offer is not None and open_offer is not None:
             diff = free_offer.total_price - open_offer.total_price
             delta = f"  delta {format_money(diff, currency)}"
-        print(f"  {sample.title}  free cancel {free_label}  no free cancel {open_label}{delta}")
+        unrestricted = (
+            "no free cancel"
+            if open_offer
+            and open_offer.cancellation_evidence is CancellationEvidence.NON_REFUNDABLE
+            else "any cancellation policy"
+        )
+        print(f"  {sample.title}  free cancel {free_label}  {unrestricted} {open_label}{delta}")
         detail_query = free_result.query if free_offer is not None else open_result.query
         detail_applied = free_result.applied if free_offer is not None else open_result.applied
         _print_hotel_offer_details(sample, query=detail_query, applied=detail_applied)

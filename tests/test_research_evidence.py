@@ -1,17 +1,57 @@
 import _isolate  # noqa: F401
+import io
+import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from test_hotels import FakeSource, _two_stays, card
+from test_hotels import FakeSource, _two_stays, card, offer
+from test_split import NOW, _offer, _ok
 from viajante import search_batch
-from viajante.models import HotelPage, OfferEvidence, RawJourneyLeg, RawSegment
+from viajante.cli import main
+from viajante.cli_report import _join_cancellation_rows
+from viajante.flight_evidence import _stamp_offer_evidence
+from viajante.models import FlightQuery, HotelPage, OfferEvidence, RawJourneyLeg, RawSegment
 
 
 class ResearchEvidence(unittest.TestCase):
+    def test_cancellation_join_needs_more_than_a_name(self):
+        same = replace(offer(), address=None)
+        rows = _join_cancellation_rows([same], [same])
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(a is None or b is None for _, a, b in rows))
+
+    def test_identical_segments_link_quotes_but_never_merge_prices(self):
+        day = date(*_isolate.FROZEN_TODAY) + timedelta(days=81)
+        q = FlightQuery("GRU", "LIM", day)
+        s = RawSegment(
+            origin="GRU",
+            destination="LIM",
+            flight_number="TA101",
+            departure="09:00",
+            departure_date=day,
+            departure_timezone="America/Sao_Paulo",
+        )
+        offers = [
+            _offer(100, [s]),
+            _offer(120, [s]),
+            _offer(100, [replace(s, departure="10:00")]),
+            _offer(100, [replace(s, flight_number=None)]),
+        ]
+        result = _stamp_offer_evidence(
+            _ok(q, offers), retrieved_at=NOW, fetch_backend="sweep", currency="BRL"
+        )
+        a, b, c, d = [item.evidence for item in result.offers]
+        self.assertNotEqual(a.evidence_id, b.evidence_id)
+        self.assertIsNotNone(a.journey_id)
+        self.assertEqual(a.journey_id, b.journey_id)
+        self.assertNotEqual(a.journey_id, c.journey_id)
+        self.assertIsNone(d.journey_id)
+
     def test_ski_grid_filters_actual_occupancy_and_radius_without_claiming_access(self):
         day = str(date(*_isolate.FROZEN_TODAY) + timedelta(days=80))
         # Arbitrary test points, not coordinates for any real resort or lift.
@@ -50,6 +90,10 @@ class ResearchEvidence(unittest.TestCase):
         ):
             key = search_batch(spec)["batch_id"]
             page = search_batch(spec, batch_id=key, budget=20, limit=20, full=True)
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(["batch", json.dumps(spec), "--batch-id", key]), 0)
+            self.assertIn("Casa Azul", out.getvalue())
+            self.assertIn("400", out.getvalue())
         self.assertEqual(page["progress"]["priced"], 20)
         for cell in page["cells"]:
             [offer] = cell["result"]["queries"][0]["offers"]

@@ -326,6 +326,10 @@ def _page(
             )
             if not grid.hotel:
                 cell["provider"] = "google_flights"
+                cell["price_scope"] = "package" if cell["params"]["trip"] == "rt" else "one_way"
+                cell["timing_scope"] = "outbound"
+            else:
+                cell["price_scope"] = "stay"
             if full:
                 cell["result"] = result
             elif not expired:
@@ -337,6 +341,8 @@ def _page(
                             "total_price",
                             "title",
                             "airline",
+                            "departure",
+                            "arrival",
                             "duration_hours",
                             "stops_count",
                             "priced_adults",
@@ -350,7 +356,7 @@ def _page(
                     | {
                         k: v
                         for k, v in (offer.get("evidence") or {}).items()
-                        if k in ("evidence_id", "link_precision")
+                        if k in ("evidence_id", "journey_id", "link_precision")
                     }
                     for q in result["queries"]
                     for offer in q.get("offers", [])
