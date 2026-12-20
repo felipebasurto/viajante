@@ -140,6 +140,7 @@ def _normalize_card(card: RawHotelCard) -> Optional[HotelOffer]:
         rating=card.rating,
         rating_score=parse_rating(card.rating),
         details=card.details,
+        card_terms=card.card_terms,
         cancellation_evidence=parse_cancellation_evidence(evidence),
         property_type_evidence=PropertyTypeEvidence.UNKNOWN
         if conflict

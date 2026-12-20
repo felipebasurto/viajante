@@ -16,15 +16,49 @@ from viajante.models import (
     FETCH_LANGUAGE,
     FETCH_LOCALE,
     AppliedHotelFilters,
+    CancellationEvidence,
     HotelPage,
     HotelQuery,
     RawHotelCard,
     SearchError,
     SearchErrorCode,
 )
+from viajante.parsers import parse_cancellation_evidence
 from viajante.storage import write_text_atomic
 
 BOOKING_SEARCH_URL = "https://www.booking.com/searchresults.html"
+
+_MONTH = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
+_CARD_TERMS = {
+    "meal_plan": r"Breakfast included|Room only|(?:Half|Full) board included|All inclusive",
+    "charges": (r"(?:Includes|\+\s*(?:[A-Z]{3}|[$£¥€])\s*\d[\d.,]*) taxes and (?:charges|fees)"),
+    "cancellation_deadline": (
+        rf"Free cancellation (?:until|before) (?:\d{{1,2}} {_MONTH}|{_MONTH} \d{{1,2}})"
+        r"(?:,? \d{4})?(?: (?:at )?\d{1,2}:\d{2}(?: [AP]M)?)?"
+    ),
+}
+
+
+def _card_terms(details: str, title: str, address: str | None) -> tuple[tuple[str, str], ...]:
+    """Keep verbatim labels, not parsed amounts, local cutoffs or inferred entitlements."""
+    labels = {s.strip() for s in re.split(r"[\r\n·]", details)} - {title, address or ""}
+    result = []
+    for key, pattern in _CARD_TERMS.items():
+        matches = [s for s in labels if re.fullmatch(pattern, s, re.I)]
+        if len(matches) != 1:
+            continue
+        if (
+            key == "cancellation_deadline"
+            and parse_cancellation_evidence(details) != CancellationEvidence.FREE
+        ):
+            continue
+        result.append((key, matches[0]))
+    return tuple(result)
+
+
 PROPERTY_CARD_SELECTOR = '[data-testid="property-card"]'
 EMPTY_STATE_SELECTORS = (
     '[data-testid="searchresults-empty"]',
@@ -252,12 +286,14 @@ class BookingHotelsSource:
             if link_element is not None
             else None
         )
+        details = card.inner_text()
         return RawHotelCard(
             title=title,
             address=address or None,
             total_price=total_price,
             rating=rating or None,
-            details=card.inner_text(),
+            details=details,
+            card_terms=_card_terms(details, title, address),
             link=link,
         )
 

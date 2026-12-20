@@ -350,6 +350,7 @@ def _page(
                             "stops_count",
                             "priced_adults",
                             "cancellation_evidence",
+                            "card_terms",
                             "distance_km",
                             "provider_id",
                             "link_context",

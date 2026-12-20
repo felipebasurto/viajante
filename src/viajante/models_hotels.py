@@ -102,6 +102,7 @@ class RawHotelCard:
     unit_details: Optional[str] = None
     link_context: Literal["stay", "property", "location", "none"] = "none"
     photos: Tuple[str, ...] = ()
+    card_terms: Tuple[Tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,7 @@ class HotelOffer:
     # Photos the provider shows for the property (it may include the surroundings);
     # never evidence about the priced room.
     photos: Tuple[str, ...] = ()
+    card_terms: Tuple[Tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         title = self.title.strip()
@@ -201,6 +203,7 @@ class HotelOffer:
             "provider_id": self.provider_id,
             "distance_km": self.distance_km,
             "photos": list(self.photos),
+            **({"card_terms": dict(self.card_terms)} if self.card_terms else {}),
         }
 
 

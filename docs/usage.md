@@ -624,6 +624,10 @@ explore proves nothing about destinations; name routes and use `flights`,
 
 Standalone hotel searches require `--currency`. Prices cover the entire stay.
 The defaults are two adults, one room, and free cancellation required.
+Booking `card_terms` preserves explicit English `charges`, `meal_plan` and
+`cancellation_deadline` labels when available. They are card text. A deadline
+may lack a year or zone; never add a charge to the total without checking
+whether it was included. A missing label does not mean zero or included.
 
 For Google Hotels, which uses HTTP:
 

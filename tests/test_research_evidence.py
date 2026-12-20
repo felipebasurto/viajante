@@ -9,16 +9,48 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
+from test_booking import provider_card
 from test_hotels import FakeSource, _two_stays, card, offer
 from test_split import NOW, _offer, _ok
 from viajante import search_batch
+from viajante.booking import BookingHotelsSource
 from viajante.cli import main
 from viajante.cli_report import _join_cancellation_rows
 from viajante.flight_evidence import _stamp_offer_evidence
+from viajante.hotels import _normalize_card
 from viajante.models import FlightQuery, HotelPage, OfferEvidence, RawJourneyLeg, RawSegment
 
 
 class ResearchEvidence(unittest.TestCase):
+    def test_booking_terms_retain_only_explicit_card_lines(self):
+        def from_card(details, **kwargs):
+            raw = BookingHotelsSource._extract_card(provider_card(details=details, **kwargs))
+            return _normalize_card(raw).to_dict()
+
+        text = "Breakfast included · Free cancellation until 20 Oct\n+ USD 42 taxes and charges"
+        item = from_card(text)
+        self.assertEqual(
+            item["card_terms"],
+            {
+                "meal_plan": "Breakfast included",
+                "cancellation_deadline": "Free cancellation until 20 Oct",
+                "charges": "+ USD 42 taxes and charges",
+            },
+        )
+        self.assertEqual(item["total_price"], 400)
+        self.assertIsNone(item["priced_adults"])
+        for other in (
+            "Breakfast extra\nNo free cancellation until 20 Oct\nTaxes may apply",
+            "Breakfast included if you upgrade\nFree cancellation until further notice",
+            "Free cancellation until 20 Oct · Non-refundable",
+            "Breakfast included · Room only",
+        ):
+            self.assertNotIn("card_terms", from_card(other))
+        self.assertNotIn("card_terms", from_card("Breakfast included", title="Breakfast included"))
+        self.assertNotIn(
+            "card_terms", _normalize_card(replace(card(details=text), unit_details="")).to_dict()
+        )
+
     def test_cancellation_join_needs_more_than_a_name(self):
         same = replace(offer(), address=None)
         rows = _join_cancellation_rows([same], [same])
