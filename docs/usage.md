@@ -476,9 +476,14 @@ For stays replace both airport lists with `locations` and name a currency:
 The outer `spec` is the MCP argument. Stays need positive nights. Default:
 Google, two adults and one room (flights: one adult). Booking requires the
 browser extra. Search Skiplagged alone in USD with explicit
-`free_cancellation:false`. A `near` point (`lat`, `lng`) is the same across
-the grid. Use separate specs for different lifts, town centres or landmarks.
-`max_distance_km` is straight-line, not walking distance or ski access.
+`free_cancellation:false`. `filters.near` can be a shared point (`lat`, `lng`)
+or a label present in every location's `landmarks`. For example, give each
+location a `lift` and a `centre` point, then select `near:"lift"` and
+`max_distance_km:2`. Pass `landmarks` as a map from each exact location to
+1–16 labels, each holding a `{"lat":…, "lng":…}` point you supply. Each
+cell's `straight_line_km` follows offer order (null for missing coordinates).
+Extra points cost no provider calls and do not affect filtering. These
+distances do not prove walking distance or ski access.
 
 Keep the original spec and `batch_id`. A positive `budget` permits 1–31 new
 logical searches **per call**, not a hard HTTP request count. For example,

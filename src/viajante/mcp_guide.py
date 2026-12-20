@@ -61,7 +61,10 @@ Use search_batch with a spec: individual airport origins and destinations, or ho
 locations and currency. windows are inclusive [start,end] pairs. nights=0 in the
 list means one-way, positive lengths are packaged returns or stays. parties contain
 adults and, for hotels only, rooms. providers defaults to ["google"]. Pass supported
-search filters under filters. Read counts first. Repeat the identical spec with its
+search filters under filters. Hotel landmarks map locations to named {lat,lng}
+points. filters.near can name one of those labels at every location. Per-offer
+straight_line_km does not prove walking or ski access.
+Read counts first. Repeat the identical spec with its
 batch_id and a positive budget (1–31 logical cells) only when asked to search.
 This writes local checkpoints. Use budget=0 with the ID to read, next_cursor as
 cursor and full=true for original reports. No new evidence ledger IDs on replay.

@@ -137,6 +137,16 @@ def _nested(name: str, props: dict) -> None:
         props["combine_with"]["description"] = "Matching package or stay ID to add."
     elif name == "search_batch":
         fields = _fields(string="currency", object="filters")
+        fields["landmarks"] = {
+            "type": "object",
+            "description": "Location to named points. filters.near may name one at every location.",
+            "additionalProperties": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 16,
+                "additionalProperties": _object(_fields(number="lat lng"), "lat lng"),
+            },
+        }
         for key in ("origins", "destinations", "locations", "providers"):
             fields[key] = {"type": "array", "items": {"type": "string"}, "minItems": 1}
         fields["providers"]["items"]["enum"] = list(get_args(HotelSourceName))

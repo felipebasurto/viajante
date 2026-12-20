@@ -2277,6 +2277,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         cell.get("error_code") or "",
                     )
                     if cell["state"] == "priced":
+                        distances = iter(cell.get("straight_line_km", ()))
                         for query in cell.get("result", {}).get("queries", [cell]):
                             for offer in query.get("offers", []):
                                 print(
@@ -2286,6 +2287,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                     offer.get("departure") or "",
                                     offer.get("arrival") or "",
                                 )
+                                if points := next(distances, None):
+                                    print(
+                                        "    Straight-line km:",
+                                        "  ".join(f"{name}: {km}" for name, km in points.items()),
+                                    )
                 if result["next_cursor"] is not None:
                     print("Next cursor:", result["next_cursor"])
                 if result["next_index"] is not None:

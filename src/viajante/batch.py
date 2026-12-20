@@ -25,8 +25,10 @@ from viajante.control import (
     interruptible_sleep,
 )
 from viajante.envelope import stamp_local, stamp_search
+from viajante.hotels import _distance_km, validate_near
 from viajante.mcp_handlers import (
     CACHE_SECONDS,
+    _near_point,
     _with_search_lock,
     check_search_params,
     search_flights_tool,
@@ -75,7 +77,7 @@ _HOTEL = {
     "entire_home": bool,
     "free_cancellation": bool,
     "min_rating": (int, float),
-    "near": dict,
+    "near": (dict, str),
     "max_distance_km": (int, float),
 }
 
@@ -100,7 +102,7 @@ def _name(value: object, *, airport: bool) -> str:
 class _Grid:
     def __init__(self, spec: dict, *, saved: bool = False):
         self.hotel = "locations" in spec
-        axes = {"locations"} if self.hotel else {"origins", "destinations"}
+        axes = {"locations", "landmarks"} if self.hotel else {"origins", "destinations"}
         if set(spec) - axes - {"windows", "nights", "parties", "providers", "currency", "filters"}:
             raise ValueError("Unknown batch spec field or mixed flight and stay axes")
         origins = [] if self.hotel else _values(spec, "origins")
@@ -158,14 +160,25 @@ class _Grid:
             raise ValueError("top must be 1–100")
         if self.filters.get("carry_on", 1) <= 0:
             raise ValueError("Public searches require a positive carry_on count")
-        if "near" in self.filters and any(
-            type(v) not in (int, float) for v in self.filters["near"].values()
-        ):
-            raise ValueError("near requires numeric coordinates")
         if "skiplagged" in providers and self.filters.get("free_cancellation", True):
             raise ValueError("Skiplagged requires explicit free_cancellation=false")
         self.origins = list(dict.fromkeys(_name(x, airport=True) for x in origins)) or [""]
         self.targets = list(dict.fromkeys(_name(x, airport=not self.hotel) for x in targets))
+        self.landmarks = spec.get("landmarks", {})
+        near = self.filters.get("near")
+        if "landmarks" in spec or isinstance(near, str):
+            if not isinstance(self.landmarks, dict) or set(self.landmarks) != set(self.targets):
+                raise ValueError("landmarks must cover exactly the named locations")
+            for points in self.landmarks.values():
+                if not isinstance(points, dict) or not 1 <= len(points) <= 16:
+                    raise ValueError("Name 1–16 landmarks per location")
+                if isinstance(near, str) and near not in points:
+                    raise ValueError("Name the near landmark for every location")
+                for label, point in points.items():
+                    if not isinstance(label, str) or not label.strip() or len(label) > 80:
+                        raise ValueError("Invalid landmark name")
+                    if validate_near(_near_point(point)) is None:
+                        raise ValueError("Each landmark requires lat and lng")
         currency = spec.get("currency")
         if currency is not None and (
             not isinstance(currency, str) or currency.strip().upper() not in ISO_4217_CODES
@@ -231,6 +244,8 @@ class _Grid:
         start = self.iso[day]
         end = (day + self.offsets[nights]).isoformat()
         if self.hotel:
+            if isinstance(common.get("near"), str):
+                common["near"] = self.landmarks[dest][common["near"]]
             return dict(common, location=dest, check_in=start, check_out=end, source=source)
         route = f"{origin}-{dest}:{start}" + (f":{end}" if nights else "")
         common.update(routes=[route], trip="rt" if nights else "one-way", fetch="sweep")
@@ -333,6 +348,20 @@ def _page(
                 cell["timing_scope"] = "outbound"
             else:
                 cell["price_scope"] = "stay"
+                if grid.landmarks and (full or not expired):
+                    points = grid.landmarks[cell["params"]["location"]]
+                    cell["landmarks"] = points
+                    cell["straight_line_km"] = [
+                        {
+                            name: _distance_km((p["lat"], p["lng"]), lat, lng)
+                            for name, p in points.items()
+                        }
+                        if (lat := offer.get("latitude")) is not None
+                        and (lng := offer.get("longitude")) is not None
+                        else None
+                        for q in result["queries"]
+                        for offer in q.get("offers", [])
+                    ]
             if full:
                 cell["result"] = result
             elif not expired:

@@ -204,6 +204,59 @@ class Waves(unittest.TestCase):
         self.assertEqual(page["progress"]["unsearched"], 30)
         self.assertEqual(self.fetch.call_count, 1)
 
+    def test_named_radii_and_other_landmarks_use_one_search_per_place(self):
+        # Synthetic coordinates, not real lifts.
+        places = ["Astún", "Grau Roig", "Saint-Lary-Soulan", "Pradollano", "La Mongie"]
+        points = {
+            place: {"lift": {"lat": 40 + i, "lng": 1}, "centre": {"lat": 40 + i, "lng": 2}}
+            for i, place in enumerate(places)
+        }
+        spec = dict(
+            locations=places,
+            landmarks=points,
+            currency="EUR",
+            nights=[4],
+            windows=[[WINDOW[0], WINDOW[0]]],
+            filters={"near": "lift", "max_distance_km": 1},
+        )
+        key = search_batch(spec)["batch_id"]
+        self.fetch.side_effect = [
+            stamp_search(
+                dict(
+                    queries=[
+                        dict(
+                            status="ok",
+                            query={},
+                            raw_count=2,
+                            offers=[
+                                dict(latitude=40 + i, longitude=1),
+                                dict(latitude=None, longitude=1),
+                            ],
+                        )
+                    ]
+                )
+            )
+            for i in range(5)
+        ]
+        page = search_batch(spec, batch_id=key, budget=5)
+        full = search_batch(spec, batch_id=key, full=True)
+        for i, cell in enumerate(page["cells"]):
+            self.assertEqual(cell["params"]["near"], points[places[i]]["lift"])
+            first, missing = cell["straight_line_km"]
+            self.assertEqual(first["lift"], 0)
+            self.assertGreater(first["centre"], 70)
+            self.assertIsNone(missing)
+            self.assertEqual(full["cells"][i]["straight_line_km"], cell["straight_line_km"])
+        self.assertEqual(self.fetch.call_count, 5)
+        for bad in (
+            {},
+            dict(points, Astún={"lift": {"lat": True, "lng": 0}}),
+            dict(points, **{"La Mongie": {"lift": {"lat": 93, "lng": 0}}}),
+            dict(points, Pradollano={"centre": {"lat": 1, "lng": 0}}),
+        ):
+            with self.assertRaises(ValueError):
+                search_batch(dict(spec, landmarks=bad))
+
     def test_compact_flight_matches_original(self):
         offer = dict(
             airline="fixture",
