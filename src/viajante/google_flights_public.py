@@ -770,12 +770,10 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         hour, minute = map(int, clock.split(":"))
         english_clock = f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
         route = f"{segment.origin}–{outbound.segments[-1].destination}"
-        return (
-            route in selected_header
-            and english_clock in selected_header
-            and "Choose return" in text
-            and "round trip" in text
-        )
+        # The second clock is arrival. Nor does 11:00 PM prove a 1:00 PM departure.
+        _, match, journey = selected_header.rpartition(route)
+        departure = re.search(r"\b\d{1,2}:\d{2} [AP]M\b", journey)
+        return bool(match and departure and departure[0] == english_clock and "round trip" in text)
 
     def fetch(self, trip: Trip) -> tuple[RawFlightCard, ...]:
         validate_capabilities(trip)
