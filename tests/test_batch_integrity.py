@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from test_batch import START, WINDOW, response
 from viajante import search_batch
+from viajante.control import SearchCancelled
+from viajante.envelope import stamp_search
 
 
 class Integrity(unittest.TestCase):
@@ -104,3 +106,26 @@ class Integrity(unittest.TestCase):
         self.assertIsNone(page["retry_after"])
         self.assertEqual(page["cells"][0]["error_code"], "blocked")
         self.assertEqual(self.wave(full=True)["cells"][0]["result"], blocked)
+
+    def test_refresh_cancellation_and_failure_preserve_historical_prices(self):
+        earlier = stamp_search(
+            dict(
+                currency="JPY",
+                queries=[dict(status="ok", query={}, offers=[dict(price=123)], raw_count=1)],
+            )
+        )
+        self.fetch.side_effect = [earlier, SearchCancelled(), response("markup_drift")]
+        with patch("viajante.batch.time.time", return_value=1000):
+            self.wave(budget=1)
+        with self.assertRaises(SearchCancelled):
+            self.wave(budget=1, retry_cell=0)
+        for expected in ("uncertain", "failed"):
+            if expected == "failed":
+                self.wave(budget=1, retry_cell=0)
+            page = self.wave(full=True)
+            self.assertEqual(page["progress"]["priced"], 0)
+            self.assertEqual(page["cells"][0]["state"], expected)
+            self.assertEqual(page["cells"][0]["historical_result"], earlier)
+            self.assertNotIn("historical_result", self.wave()["cells"][0])
+            self.assertEqual(self.wave(priced_only=True)["cells"], [])
+        self.assertEqual(self.fetch.call_count, 3)

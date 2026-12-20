@@ -328,6 +328,10 @@ def _page(
             state="expired" if expired else state,
             age_seconds=max(0, int(now - started)) if started is not None else None,
         )
+        if full:
+            previous = db.execute("SELECT data FROM historical WHERE id=?", (i,)).fetchone()
+            if previous:
+                cell["historical_result"] = json.loads(previous[0])
         if not data:
             cell.update(empty_reason="not_loaded", completeness="partial")
         if data:
@@ -513,6 +517,7 @@ def _run(
     if db.execute("SELECT batch_id FROM identity").fetchone() != (plan["batch_id"],):
         raise RuntimeError("Incompatible batch identity")
     db.execute("CREATE TABLE IF NOT EXISTS pace(source TEXT PRIMARY KEY, resume REAL)")
+    db.execute("CREATE TABLE IF NOT EXISTS historical(id INTEGER PRIMARY KEY, data TEXT)")
     # Count and locate failures without scanning every saved report on each page.
     db.execute("CREATE INDEX IF NOT EXISTS progress ON cells(state,partial,expires)")
     db.execute("CREATE INDEX IF NOT EXISTS priced ON cells(id,expires) WHERE state='priced'")
@@ -579,6 +584,13 @@ def _run(
         started = time.time()
         # Commit before crossing the network boundary. No automatic replay on lost ACK.
         with db:
+            if retry_cell is not None:
+                # Preserve the last priced report even across several failed refreshes.
+                db.execute(
+                    "INSERT OR REPLACE INTO historical SELECT id,data FROM cells "
+                    "WHERE id=? AND state='priced'",
+                    (i,),
+                )
             if source != "google":
                 delay = (
                     inter_query_delay_seconds(random)
