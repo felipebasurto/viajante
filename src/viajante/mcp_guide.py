@@ -6,8 +6,8 @@ from viajante.mcp_catalog import tool_index
 
 # Sent on every connection, so it carries only the rules a model must not miss.
 INSTRUCTIONS = """\
-Choose one starting tool. get_guide(topic="choose") lists tasks. Pass a tool name as
-topic for an argument template, filters and alternatives. Full rules at viajante://guide.
+Choose one starting tool. get_guide(topic="choose") lists tasks; a tool name gives
+templates and filters. Rules: viajante://guide.
 
 Known route and dates → search_flights. Calendar → search_dates. Flexible date plus
 offers → search_flex. Open destination → search_explore. Flights + hotel → search_trip.
@@ -16,8 +16,9 @@ by name or hotel_id → search_hotel_rooms. Avoid repeating searches a tool incl
 Also search_split_tickets for opt-in split quotes, combine_flights for existing one-way pools.
 Separate tickets are unprotected. With offer.evidence.evidence_id, validate_itinerary
 checks constraints offline and recheck_offer refreshes a fare. check_failed proves nothing.
-Read price trends from the local observation log. get_travel_memory reads past offers.
-Named watch_price writes. search_batch plans offline; budget>0 shops and saves.
+Local log for trends. get_travel_memory reads past offers.
+Named watch_price writes. search_batch, research_optimizer and search_anywhere
+plan offline; budget>0 shops and saves. search_tradeoffs is local.
 Never loop searches.
 
 Read the envelope first except on lookup_airports. Check status, completeness,
@@ -72,6 +73,22 @@ Check progress and cell state. An uncertain request may have been sent. Use
 retry_cell with budget=1 only on explicit request and never during a cooldown.
 Expired quotes are historical; failures and unsearched cells prove no absence.
 
+## Adaptive research
+
+research_optimizer takes research: a flight grid with one origin, one party,
+one length and max_queries (1–100 logical queries including rechecks, not HTTP
+requests). Pass batch_id and budget to spend part of it. Seed each route then
+interleave fresh low prices with coverage. Recheck a priced cell only on request
+with recheck=index, budget=1. Only matching journey IDs have deltas. A missing
+match is inconclusive. Use cursor=cell and full=true to read original evidence.
+
+search_anywhere takes anywhere: the same grid with positive nights, currency
+and total_cap for the group. Instead of destinations use countries (ISO alpha-2)
+for up to 512 catalogue airports. rooms and hotel_filters apply to Google stays.
+Both flight and stay queries consume budget. Inspect pending_stays and progress.
+Trips pair a return package with the local nights between arrival and departure.
+quoted_total is arithmetic, not final cost. Verify fees, terms and room occupancy.
+
 ## Local prices
 
 lookup_tariffs reads local imports only. GSA coach fares are for eligible government
@@ -85,6 +102,17 @@ currency, cabin and refund only if established. A null difference is not a tie.
 Set vary to date or nights to allow that one difference in price deltas only.
 non_dominated considers complete price/minutes/stops triples within each scope.
 combine_with adds a compatible group package and stay, never a pair of one-ways.
+
+search_tradeoffs uses the same quote fields in alternatives. Name one preference,
+reference ID and, for flights, stops. For distance_km use the same named point.
+meet_in_the_middle takes meeting.groups (group ID to people), currency, minor_digits
+and lists of packages and stays using compare_quotes fields. Each package adds
+group, arrive_at and leave_at in destination time with offsets. Only shared local
+nights count. Common hours do not subtract transfers. door_to_door takes journey
+with exact endpoints and timed legs. No inferred station or airport transfers.
+Both require group quotes with priced occupancy, taxes included and explicit
+extra_fees. Use templates only for shape: replace all times, prices, terms,
+party sizes and currency precision with evidence. All three are local calculations.
 
 ## Install
 
@@ -114,8 +142,9 @@ Tools: search_flights, search_dates, search_flex, search_explore,
 search_hotels, search_hotel_rooms, search_trip, lookup_airports, search_hidden_city,
 compare_awards, lookup_transfers, validate_itinerary, plan_stay_blocks,
 split_stay_costs, verify_answer, get_runtime_info.
-Also search_batch (local plan; checkpoint reads and waves take the search lock),
-compare_quotes and lookup_tariffs (local, may run during searches).
+Also search_batch, research_optimizer and search_anywhere (local plan; checkpoint
+reads and waves take the search lock), compare_quotes, search_tradeoffs,
+meet_in_the_middle, door_to_door and lookup_tariffs (local, may run during searches).
 Also combine_flights and get_travel_memory, both local reads that may run during a search.
 Also search_split_tickets (see Split tickets), a search that takes the one-search lock.
 Also recheck_offer, a search that takes the one-search lock (see Re-checking an offer).

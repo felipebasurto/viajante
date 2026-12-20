@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import get_args
 
 from viajante import combinations, travel_memory
+from viajante.comparison import Preference
 from viajante.dates import MAX_DATE_WINDOW_DAYS, MAX_FLEX_DAYS
 from viajante.flight_offers import FLIGHT_SORTS
 from viajante.hotels import HotelSourceName
+from viajante.journeys import MODES, Objective
 from viajante.mcp_handlers import MAX_HOTEL_STAYS
 from viajante.models_common import MAX_STOPS_CHOICES, EvidenceLevel, FlightCabin
 from viajante.skiplagged import MAX_SEARCH_ADULTS as MAX_HIDDEN_CITY_ADULTS
@@ -72,6 +74,8 @@ def filter_help(fields: frozenset[str]) -> dict[str, str]:
 
 
 _OPTIONS = {
+    "objective": get_args(Objective),
+    "preference": get_args(Preference),
     "max_stops": MAX_STOPS_CHOICES,
     "leg_max_stops": MAX_STOPS_CHOICES,
     "cabin": get_args(FlightCabin),
@@ -116,7 +120,31 @@ def _nested(name: str, props: dict) -> None:
     if name == "lookup_tariffs":
         props["catalog"]["enum"] = ["gsa", "banff"]
         _value(props["departure_date"])["format"] = "date"
-    elif name == "compare_quotes":
+    elif name == "door_to_door":
+        fields = _fields(string="origin destination currency", integer="adults")
+        leg = dict(
+            fields,
+            **_fields(
+                string="id mode provider depart_at arrive_at basis",
+                integer="priced_adults",
+                number="amount extra_fees",
+                boolean="taxes_included",
+            ),
+        )
+        leg["mode"]["enum"] = list(MODES)
+        leg["depart_at"]["format"] = leg["arrive_at"]["format"] = "date-time"
+        fields["legs"] = dict(
+            type="array",
+            minItems=1,
+            maxItems=256,
+            items=_object(
+                leg,
+                "id mode provider origin destination currency adults basis "
+                "depart_at arrive_at amount",
+            ),
+        )
+        props["journey"].update(_object(fields, "origin destination currency adults legs"))
+    elif name in ("compare_quotes", "search_tradeoffs", "meet_in_the_middle"):
         required = "id provider kind destination date basis currency nights adults amount"
         fields = _fields(
             string="id provider kind destination date basis currency origin location refund cabin",
@@ -132,10 +160,40 @@ def _nested(name: str, props: dict) -> None:
         optional = "priced_adults priced_rooms minutes stops extra_fees taxes_included refund cabin"
         for field in optional.split():
             fields[field] = {"anyOf": [fields[field], {"type": "null"}]}
-        props["quotes"].update(items=_object(fields, required), minItems=1, maxItems=256)
+        if name == "meet_in_the_middle":
+            visit = dict(fields, **_fields(string="group arrive_at leave_at"))
+            visit["arrive_at"]["format"] = visit["leave_at"]["format"] = "date-time"
+            meeting = _fields(string="currency", integer="minor_digits")
+            meeting["minor_digits"].update(minimum=0, maximum=4)
+            meeting["groups"] = dict(
+                type="object",
+                minProperties=2,
+                maxProperties=12,
+                additionalProperties=dict(type="array", items=dict(type="string")),
+            )
+            meeting["packages"] = dict(
+                type="array",
+                minItems=1,
+                maxItems=256,
+                items=_object(visit, required + " origin group arrive_at leave_at"),
+            )
+            meeting["stays"] = dict(
+                type="array",
+                minItems=1,
+                maxItems=256,
+                items=_object(fields, required + " rooms location"),
+            )
+            props["meeting"].update(_object(meeting, "groups packages stays currency minor_digits"))
+            return
+        if name == "search_tradeoffs":
+            fields.update(_fields(string="point", number="distance_km"))
+        else:
+            props["combine_with"]["description"] = "Matching package or stay ID to add."
+        props["quotes" if name == "compare_quotes" else "alternatives"].update(
+            items=_object(fields, required), minItems=1, maxItems=256
+        )
         props["reference"]["description"] = "Quote ID for price differences."
-        props["combine_with"]["description"] = "Matching package or stay ID to add."
-    elif name == "search_batch":
+    elif name in ("search_batch", "research_optimizer", "search_anywhere"):
         fields = _fields(string="currency", object="filters")
         fields["landmarks"] = {
             "type": "object",
@@ -167,6 +225,30 @@ def _nested(name: str, props: dict) -> None:
             "type": "array",
             "items": _object(_fields(integer="adults rooms"), "adults"),
         }
+        props["limit"].update(minimum=1, maximum=31)
+        props["cursor"]["minimum"] = 0
+        if name != "search_batch":
+            fields.pop("locations")
+            fields.pop("landmarks")
+            fields["max_queries"] = dict(type="integer", minimum=1, maximum=100)
+            fields["providers"]["items"]["enum"] = ["google"]
+            fields["parties"]["items"] = _object(_fields(integer="adults"), "adults")
+            for key in ("origins", "nights", "parties"):
+                fields[key].update(minItems=1, maxItems=1)
+            props["budget"].update(minimum=0, maximum=100)
+            if name == "search_anywhere":
+                fields.update(_fields(number="total_cap", integer="rooms", object="hotel_filters"))
+                fields["nights"]["items"]["minimum"] = 1
+                fields["countries"] = dict(
+                    type="array", items=dict(type="string"), minItems=1, maxItems=32
+                )
+                props["anywhere"].update(
+                    _object(fields, "origins windows nights total_cap currency"),
+                    oneOf=[{"required": ["destinations"]}, {"required": ["countries"]}],
+                )
+            else:
+                props["research"].update(_object(fields, "origins destinations windows nights"))
+            return
         props["spec"].update(
             _object(fields, "windows nights"),
             oneOf=[
@@ -175,8 +257,6 @@ def _nested(name: str, props: dict) -> None:
             ],
         )
         props["budget"].update(minimum=0, maximum=31)
-        props["limit"].update(minimum=1, maximum=31)
-        props["cursor"]["minimum"] = 0
         props["retry_cell"]["description"] = "Retry one failed, expired or uncertain cell."
     elif name == "combine_flights":
         item = _object(_fields(string="result_id", integer="query_index"), "result_id")

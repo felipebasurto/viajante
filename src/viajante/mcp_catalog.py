@@ -21,8 +21,100 @@ _DAY = _PAIR + ":<date>"
 _STAY = {"location": "<place>", "check_in": "<date>", "check_out": "<later_date>"}
 _ROSTER = {"<date>": ["<person>"]}
 _PICK = {"evidence_id": "<offer.evidence.evidence_id>"}
+_GRID = dict(
+    origins=["<origin>"],
+    destinations=["<destination>"],
+    windows=[["<date>", "<last_date>"]],
+    nights=[1],
+)
+_COST = dict(
+    provider="<provider>",
+    basis="group",
+    currency="<currency>",
+    amount="<amount>",
+    adults=1,
+    priced_adults=1,
+    extra_fees=0,
+    taxes_included=True,
+)
+_QUOTE = dict(_COST, destination="<destination>", date="<date>", nights=1, refund="free")
+_PACKAGE = dict(_QUOTE, origin="<origin>", kind="package", cabin="economy", stops=0)
+_VISIT = dict(_PACKAGE, arrive_at="<date>T12:00Z", leave_at="<later_date>T10:00Z")
 
 USES = {
+    "research_optimizer": Use(
+        "Allocate a flight query budget.", {"research": dict(_GRID, max_queries=10)}
+    ),
+    "search_anywhere": Use(
+        "Find returns and stays under a cap.",
+        {"anywhere": dict(_GRID, total_cap="<amount>", currency="<currency>")},
+    ),
+    "search_tradeoffs": Use(
+        "Vary one quoted preference.",
+        dict(
+            reference="a",
+            preference="stops",
+            alternatives=[dict(_PACKAGE, id="a"), dict(_PACKAGE, id="b", stops=1)],
+        ),
+    ),
+    "meet_in_the_middle": Use(
+        "Match group stays and shared hours.",
+        {
+            "meeting": dict(
+                currency="<currency>",
+                minor_digits=2,
+                groups={"g1": ["<person>"], "g2": ["<other_person>"]},
+                packages=[
+                    dict(_VISIT, id="a", group="g1"),
+                    dict(_VISIT, id="b", group="g2", origin="<other_origin>"),
+                ],
+                stays=[
+                    dict(
+                        _QUOTE,
+                        id="s",
+                        kind="stay",
+                        location="<city>",
+                        rooms=1,
+                        priced_rooms=1,
+                        adults=2,
+                        priced_adults=2,
+                    )
+                ],
+            )
+        },
+    ),
+    "door_to_door": Use(
+        "Join timed transport quotes.",
+        dict(
+            min_connection_minutes=30,
+            journey=dict(
+                origin="<place>",
+                destination="<destination>",
+                currency="<currency>",
+                adults=1,
+                legs=[
+                    dict(
+                        _COST,
+                        id="a",
+                        mode="train",
+                        origin="<place>",
+                        destination="<origin>",
+                        depart_at="<date>T08:00Z",
+                        arrive_at="<date>T09:00Z",
+                    ),
+                    dict(
+                        _COST,
+                        id="b",
+                        mode="flight",
+                        origin="<origin>",
+                        destination="<destination>",
+                        depart_at="<date>T11:00Z",
+                        arrive_at="<date>T19:00Z",
+                    ),
+                ],
+            ),
+        ),
+    ),
     "lookup_tariffs": Use(
         "Read a locally imported public rate sheet, not availability.",
         {"catalog": "gsa", "route": _PAIR, "departure_date": "<date>"},

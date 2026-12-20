@@ -1,7 +1,13 @@
 import _isolate  # noqa: F401
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import date, timedelta
+from pathlib import Path
 
+from viajante.cli import main
 from viajante.comparison import search_tradeoffs
 from viajante.journeys import door_to_door, meet_in_the_middle
 
@@ -173,3 +179,36 @@ class Door(unittest.TestCase):
             spec["legs"][0].update(change)
             with self.assertRaises(ValueError):
                 door_to_door(spec, min_connection_minutes=0)
+
+
+class Interfaces(unittest.TestCase):
+    def test_commands_offline(self):
+        spec = dict(origins=["HKG"], destinations=["SIN"], windows=[[START, END]], nights=[2])
+        for name, args, field in [
+            ("research-optimizer", [spec], "batch_id"),
+            ("search-anywhere", [dict(spec, total_cap=800, currency="SGD")], "batch_id"),
+            ("door-to-door", [journey(), "--min-connection-minutes", "30"], "options"),
+            ("meet-in-the-middle", [meeting()], "options"),
+            (
+                "search-tradeoffs",
+                [
+                    [FLIGHT, dict(FLIGHT, id="B", stops=1)],
+                    "--reference",
+                    "A",
+                    "--preference",
+                    "stops",
+                ],
+                "changes",
+            ),
+        ]:
+            with (
+                self.subTest(name=name),
+                tempfile.TemporaryDirectory() as tmp,
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                path = Path(tmp) / "result.json"
+                self.assertEqual(
+                    main([name, json.dumps(args[0]), *args[1:], "--save", str(path)]), 0
+                )
+                self.assertTrue(json.loads(path.read_text())[field])
+                self.assertTrue(out.getvalue().strip())

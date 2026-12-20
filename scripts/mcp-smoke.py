@@ -52,8 +52,17 @@ async def main() -> None:
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = (await session.list_tools()).tools
-            check(len(tools) == 27, f"expected 27 tools, got {sorted(t.name for t in tools)}")
-            research = {"search_batch", "lookup_tariffs", "compare_quotes"}
+            check(len(tools) == 32, f"expected 32 tools, got {sorted(t.name for t in tools)}")
+            research = {
+                "search_batch",
+                "lookup_tariffs",
+                "compare_quotes",
+                "research_optimizer",
+                "search_anywhere",
+                "search_tradeoffs",
+                "meet_in_the_middle",
+                "door_to_door",
+            }
             check(research <= {tool.name for tool in tools}, "missing research tools")
             bare = {tool.name for tool in tools if tool.output_schema is None}
             check(bare == {"lookup_airports"}, f"tools without an output schema: {sorted(bare)}")

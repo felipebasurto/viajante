@@ -28,6 +28,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from test_research_local import FLIGHT, journey, meeting
 from viajante import mcp_handlers, mcp_server
 from viajante.envelope import EnvelopeShapeError
 from viajante.flights import classify_failure
@@ -92,6 +93,8 @@ PAST = (date.today() - timedelta(days=2)).isoformat()
 # Tools that ask a provider over the network. Everything else must work with sockets blocked.
 NETWORK_TOOLS = {
     "search_batch",
+    "research_optimizer",
+    "search_anywhere",
     "search_flights",
     "search_dates",
     "search_flex",
@@ -106,11 +109,14 @@ NETWORK_TOOLS = {
     "watch_price",
 }
 # Tools that write to the local state directory: neither read-only nor idempotent.
-WRITING_TOOLS = {"watch_price", "search_batch"}
+WRITING_TOOLS = {"watch_price", "search_batch", "research_optimizer", "search_anywhere"}
 LOCAL_TOOLS = {
     "get_runtime_info",
     "lookup_tariffs",
     "compare_quotes",
+    "search_tradeoffs",
+    "meet_in_the_middle",
+    "door_to_door",
     "combine_flights",
     "get_travel_memory",
     "lookup_airports",
@@ -256,7 +262,14 @@ class ToolMetadataTests(_StateDir):
         # Reading a quote and listing watches both stay off the search worker.
         self.assertEqual(
             {n for n, kind in used if kind == "search"},
-            NETWORK_TOOLS - {"get_hotel_details", "watch_price", "search_batch"},
+            NETWORK_TOOLS
+            - {
+                "get_hotel_details",
+                "watch_price",
+                "search_batch",
+                "research_optimizer",
+                "search_anywhere",
+            },
         )
 
         async def rates(session):
@@ -299,6 +312,9 @@ class ToolMetadataTests(_StateDir):
             "combine_flights": {"legs": [{"result_id": "expired"}] * 2},
             "get_travel_memory": {},
             "lookup_tariffs": {"catalog": "banff"},
+            "search_tradeoffs": dict(alternatives=[FLIGHT], reference="A", preference="stops"),
+            "meet_in_the_middle": dict(meeting=meeting()),
+            "door_to_door": dict(journey=journey(), min_connection_minutes=30),
             "compare_quotes": {
                 "quotes": [
                     dict(

@@ -34,7 +34,7 @@ from typing import (
 )
 
 from viajante.batch import search_batch_tool
-from viajante.comparison import compare_quotes_tool
+from viajante.comparison import compare_quotes_tool, search_tradeoffs_tool
 from viajante.control import SearchControl, active
 from viajante.envelope import (
     COMPLETENESS,
@@ -43,6 +43,7 @@ from viajante.envelope import (
     EnvelopeShapeError,
     stamp_local,
 )
+from viajante.journeys import door_to_door_tool, meet_in_the_middle_tool
 from viajante.mcp_catalog import USES, focused_help, matching_alternative
 from viajante.mcp_errors import (
     SEARCH_IN_PROGRESS_MESSAGE,
@@ -77,6 +78,7 @@ from viajante.mcp_handlers import (
 from viajante.mcp_schema import describe_input, filter_help
 from viajante.models import EmptyReason
 from viajante.orchestration import classify_failure as classify_provider_failure
+from viajante.research import research_optimizer_tool, search_anywhere_tool
 from viajante.runtime import get_runtime_info as runtime_info
 from viajante.runtime import package_version
 from viajante.tariffs import lookup_tariffs_tool
@@ -117,7 +119,8 @@ Tools: search_flights, search_batch, get_hotel_details, search_dates, search_fle
 search_hotels, search_hotel_rooms, search_trip, search_split_tickets, lookup_airports,
 search_hidden_city, compare_awards, lookup_transfers, validate_itinerary, recheck_offer,
 plan_stay_blocks, split_stay_costs, verify_answer, price_history, watch_price,
-get_runtime_info, combine_flights, get_travel_memory, lookup_tariffs, compare_quotes, get_guide.
+get_runtime_info, combine_flights, get_travel_memory, lookup_tariffs, compare_quotes, get_guide,
+research_optimizer, search_anywhere, search_tradeoffs, meet_in_the_middle, door_to_door.
 
 Server instructions (the full guide is the viajante://guide resource):
 
@@ -648,6 +651,8 @@ def build_server():
         "budget": StrictInt,
         "cursor": StrictInt,
         "retry_cell": Optional[StrictInt],
+        "recheck": Optional[StrictInt],
+        "min_common_hours": StrictFloat,
         "full": StrictBool,
         "priced_only": StrictBool,
         "adaptive_days": StrictInt,
@@ -786,6 +791,47 @@ def build_server():
         destination airport for each. Omit unknowns. Only compare with priced_adults,
         priced_rooms for stays, taxes_included=true, extra_fees (zero if proven), refund
         and flight cabin. No FX, Skiplagged or one-way sums."""
+
+    @tool(
+        "Adaptive flight grid",
+        research_optimizer_tool,
+        network=True,
+        writes=True,
+        search=lambda kwargs: bool(kwargs["budget"]),
+    )
+    def research_optimizer():
+        """Plan offline with one origin, party and length. Repeat research with batch_id
+        and budget to shop and save. max_queries caps all waves including recheck (cell
+        index, budget=1). Read with cursor and full. Never retry blocks automatically."""
+
+    @tool(
+        "Trips by budget",
+        search_anywhere_tool,
+        network=True,
+        writes=True,
+        search=lambda kwargs: bool(kwargs["budget"]),
+    )
+    def search_anywhere():
+        """Plan offline with destinations or countries, one origin, party and positive length.
+        With batch_id and budget shop and save returns then local stays. Count both against
+        max_queries. quoted_total is not final cost or proof of room capacity."""
+
+    @tool("Preference differences", search_tradeoffs_tool, network=False)
+    def search_tradeoffs():
+        """Local compare_quotes inputs with flight stops, or stay distance_km and a named
+        point. Keep the provider and other preferences fixed. Differences are not causal."""
+
+    @tool("Group meetings", meet_in_the_middle_tool, network=False)
+    def meet_in_the_middle():
+        """Local. Name groups of unique people, minor_digits and compatible group quotes.
+        Add group, arrive_at and leave_at with offsets to each package. Stay dates must
+        match every group's local nights. Common hours exclude no transfer time."""
+
+    @tool("Door to door", door_to_door_tool, network=False)
+    def door_to_door():
+        """Local. Supply group legs with offsets and inclusive prices. Join only identical
+        endpoints. Use airport codes for flights and add explicit transfers between places.
+        Connections are unprotected; the named margin is not proof of feasibility."""
 
     @tool("Search flights", search_flights_tool, network=True, ui_resource=APP_URI)
     def search_flights():

@@ -50,6 +50,26 @@
       "description": "Compare supplied prices, fees, time and stops within matching scopes."
     },
     {
+      "name": "research_optimizer",
+      "description": "Allocate a flight query budget."
+    },
+    {
+      "name": "search_anywhere",
+      "description": "Find returns and stays under a cap."
+    },
+    {
+      "name": "search_tradeoffs",
+      "description": "Vary one quoted preference."
+    },
+    {
+      "name": "meet_in_the_middle",
+      "description": "Match group stays and shared hours."
+    },
+    {
+      "name": "door_to_door",
+      "description": "Join timed transport quotes."
+    },
+    {
       "name": "search_flights",
       "description": "Get flight offers for named routes and travel dates."
     },

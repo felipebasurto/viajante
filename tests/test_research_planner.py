@@ -2,12 +2,16 @@ import _isolate  # noqa: F401
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 from unittest.mock import patch
 
 from test_batch import response
+from test_google_flights_public import _card
+from test_hotels import FakeSource, card
 from viajante.control import SearchCancelled
 from viajante.envelope import stamp_search
+from viajante.models import HotelPage
 from viajante.research import research_optimizer, search_anywhere
 
 DAY = date(*_isolate.FROZEN_TODAY) + timedelta(days=90)
@@ -174,6 +178,35 @@ class Anywhere(unittest.TestCase):
                 ],
             )
         )
+
+    def test_provider_cards_through_normal_handlers(self):
+        outbound = _card("JFK", "NRT", DAY, "10:00", "TA100", "$200")
+        inbound = _card("NRT", "JFK", DAY + timedelta(days=5), "09:00", "TA200", "$500")
+        leg = outbound.legs[0]
+        segment = replace(leg.segments[0], arrival_date=DAY + timedelta(days=1))
+        outbound = replace(outbound, legs=(replace(leg, segments=(segment,)),))
+        hotel = replace(
+            card(title="Fixture", address=None, link=None, total_price="$300"), priced_adults=2
+        )
+        source = FakeSource([HotelPage(cards=(hotel,))])
+        with (
+            patch(
+                "viajante.google_flights_public.PublicGoogleFlightsHttpSource._ensure_client",
+                return_value=object(),
+            ),
+            patch(
+                "viajante.google_flights_public.PublicGoogleFlightsHttpSource._read_page",
+                side_effect=[(outbound,), (inbound,)],
+            ) as pages,
+            patch("viajante.hotels.GoogleHotelsSource", return_value=source),
+            patch("socket.socket.connect", side_effect=AssertionError("unexpected network")),
+        ):
+            result = search_anywhere(self.spec, batch_id=self.key, budget=2, full=True)
+        self.assertEqual(pages.call_count, 2)
+        self.assertEqual(len(source.fetch_calls), 1)
+        self.assertEqual(result["trips"][0]["quoted_total"], 800)
+        self.assertEqual(result["cells"][0]["price_scope"], "package")
+        self.assertEqual(result["cells"][1]["price_scope"], "stay")
 
     @patch("viajante.batch._shop")
     def test_arrival_night_budget_and_occupancy(self, shop):

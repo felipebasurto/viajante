@@ -83,6 +83,11 @@ jobs:
                           "search_batch",
                           "lookup_tariffs",
                           "compare_quotes",
+                          "research_optimizer",
+                          "search_anywhere",
+                          "search_tradeoffs",
+                          "meet_in_the_middle",
+                          "door_to_door",
                           "search_flights",
                           "search_dates",
                           "search_flex",
@@ -111,11 +116,12 @@ jobs:
                       assert names == expected, names ^ expected
                       for tool in tools.tools:
                           assert tool.title and tool.annotations, tool.name
-                          writes = tool.name in {"watch_price", "search_batch"}
+                          writes = tool.name in {"watch_price", "search_batch", "research_optimizer", "search_anywhere"}
                           assert tool.annotations.read_only_hint is not writes, tool.name
                           assert tool.annotations.idempotent_hint is not writes, tool.name
                           assert tool.annotations.destructive_hint is False, tool.name
-                          network = tool.name.startswith("search_") or tool.name in {
+                          network = (tool.name.startswith("search_") and tool.name != "search_tradeoffs") or tool.name in {
+                              "research_optimizer",
                               "recheck_offer",
                               "watch_price",
                               "get_hotel_details",

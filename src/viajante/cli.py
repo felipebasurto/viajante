@@ -32,7 +32,7 @@ from viajante.cli_report import (
     _print_split_report,
     _print_trip_total,
 )
-from viajante.comparison import ComparisonAxis, compare_quotes
+from viajante.comparison import ComparisonAxis, Preference, compare_quotes, search_tradeoffs
 from viajante.dates import (
     MAX_DATE_WINDOW_DAYS,
     MAX_FLEX_DAYS,
@@ -83,6 +83,7 @@ from viajante.hotels import (
     validate_max_distance,
     validate_near,
 )
+from viajante.journeys import Objective, door_to_door, meet_in_the_middle
 from viajante.models import (
     FlightCabin,
     FlightQuery,
@@ -105,6 +106,7 @@ from viajante.quote import (
     resolve_trips_currency,
 )
 from viajante.recheck import run_recheck_cli
+from viajante.research import research_optimizer, search_anywhere
 from viajante.runtime import package_version
 from viajante.skiplagged import search_hidden_city
 from viajante.skiplagged_hotels import search_hotel_rooms
@@ -2104,23 +2106,74 @@ def _build_parser() -> argparse.ArgumentParser:
     tariffs.add_argument("--departure-date", help="GSA travel date (YYYY-MM-DD)")
     _add_save_flag(tariffs)
 
-    batch = sub.add_parser("batch", help="Plan a flight or stay grid, or resume one wave")
-    batch.add_argument(
-        "spec",
-        help="JSON object with origins and destinations or locations, "
-        "windows [[start,end]], nights, parties, filters, providers and currency",
+    for name, help_text, fields in (
+        (
+            "batch",
+            "Plan a flight or stay grid, or resume one wave",
+            "origins and destinations or locations, windows [[start,end]], nights, "
+            "parties, filters, providers and currency",
+        ),
+        (
+            "research-optimizer",
+            "Sample routes then deepen fresh flight results",
+            "origins, destinations, windows, nights, max_queries; one origin, party and length",
+        ),
+        (
+            "search-anywhere",
+            "Find return flights and stays under a quoted group cap",
+            "origins, destinations or countries, windows, nights, total_cap, currency, "
+            "rooms, hotel_filters, max_queries",
+        ),
+    ):
+        batch = sub.add_parser(name, help=help_text)
+        batch.add_argument("spec", help="JSON object with " + fields)
+        batch.add_argument("--batch-id", help="Exact ID from the offline plan")
+        maximum = 31 if name == "batch" else 100
+        batch.add_argument(
+            "--budget", type=int, default=0, help=f"New queries (1–{maximum}); 0 reads only"
+        )
+        batch.add_argument(
+            "--cursor", type=int, default=0, help="First allocated cell (zero-based)"
+        )
+        batch.add_argument("--limit", type=int, default=5, help="Page size (1–31)")
+        batch.add_argument("--full", action="store_true", help="Include complete reports in --save")
+        if name == "batch":
+            batch.add_argument(
+                "--priced-only", action="store_true", help="Page through unexpired quotes only"
+            )
+            batch.add_argument(
+                "--retry-cell", type=int, help="Retry one failed, expired or uncertain cell"
+            )
+        elif name == "research-optimizer":
+            batch.add_argument("--recheck", type=int, help="Refresh a priced cell with budget=1")
+        batch.add_argument(
+            "--deadline-seconds", type=float, help="Stop the wave at this time budget"
+        )
+        _add_save_flag(batch)
+
+    trade = sub.add_parser("search-tradeoffs", help="Compare one preference on supplied quotes")
+    trade.add_argument(
+        "spec", help="JSON list of compare quotes with stops or point and distance_km"
     )
-    batch.add_argument("--batch-id", help="Exact ID from the offline plan")
-    batch.add_argument("--budget", type=int, default=0, help="New queries (1–31); 0 reads only")
-    batch.add_argument("--cursor", type=int, default=0, help="First allocated cell (zero-based)")
-    batch.add_argument("--limit", type=int, default=5, help="Page size (1–31)")
-    batch.add_argument("--full", action="store_true", help="Include complete reports in --save")
-    batch.add_argument(
-        "--priced-only", action="store_true", help="Page through unexpired quotes only"
+    trade.add_argument("--preference", choices=get_args(Preference), required=True)
+    trade.add_argument("--reference", required=True, help="Reference quote ID")
+    meet = sub.add_parser(
+        "meet-in-the-middle", help="Compare group packages and shared stays locally"
     )
-    batch.add_argument("--retry-cell", type=int, help="Retry one failed, expired or uncertain cell")
-    batch.add_argument("--deadline-seconds", type=float, help="Stop the wave at this time budget")
-    _add_save_flag(batch)
+    meet.add_argument(
+        "spec", help="JSON object: groups, currency, minor_digits, packages and stays"
+    )
+    meet.add_argument("--objective", choices=get_args(Objective), default="total")
+    meet.add_argument("--min-common-hours", type=float, default=0)
+    door = sub.add_parser("door-to-door", help="Join supplied transport schedules and group prices")
+    door.add_argument(
+        "spec", help="JSON object: origin, destination, adults, currency and timed legs"
+    )
+    door.add_argument("--min-connection-minutes", type=int, required=True)
+    for local in (meet, door):
+        local.add_argument("--limit", type=int, default=10)
+    for local in (trade, meet, door):
+        _add_save_flag(local)
 
     airports = sub.add_parser(
         "airports",
@@ -2248,19 +2301,81 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     report["currency"],
                 )
             return 0
-        if args.cmd == "batch":
+        if args.cmd in ("door-to-door", "meet-in-the-middle", "search-tradeoffs"):
             try:
-                result = search_batch(
-                    json.loads(args.spec),
+                spec = json.loads(args.spec)
+                if args.cmd == "door-to-door":
+                    report = door_to_door(
+                        spec, min_connection_minutes=args.min_connection_minutes, limit=args.limit
+                    )
+                elif args.cmd == "meet-in-the-middle":
+                    report = meet_in_the_middle(
+                        spec,
+                        objective=args.objective,
+                        min_common_hours=args.min_common_hours,
+                        limit=args.limit,
+                    )
+                else:
+                    report = search_tradeoffs(
+                        spec, reference=args.reference, preference=args.preference
+                    )
+                if args.save:
+                    write_json_atomic(report, Path(args.save))
+            except (ValueError, OSError) as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            print(report["status"], report["completeness"], report["currency"])
+            for option in report.get("options", report.get("changes", [])):
+                if "legs" in option:
+                    print(
+                        " → ".join(leg["id"] for leg in option["legs"]),
+                        option["total"],
+                        option["elapsed_minutes"],
+                        "min",
+                        "unprotected" if option["split_ticket"] else "",
+                    )
+                elif "packages" in option:
+                    print(
+                        option["destination"],
+                        option["stay"],
+                        *option["packages"],
+                        option["total"],
+                        "max",
+                        option["max_per_person"],
+                        option["common_hours"],
+                        "h together",
+                    )
+                else:
+                    print(
+                        option["id"],
+                        option["before"],
+                        "→",
+                        option["after"],
+                        "delta",
+                        option["delta"],
+                        option["delta_pct"],
+                        "%",
+                    )
+            return 0
+        if args.cmd in ("batch", "research-optimizer", "search-anywhere"):
+            try:
+                options = dict(
                     batch_id=args.batch_id,
                     budget=args.budget,
                     cursor=args.cursor,
                     limit=args.limit,
                     full=args.full,
-                    priced_only=args.priced_only,
-                    retry_cell=args.retry_cell,
                     deadline_seconds=args.deadline_seconds,
                 )
+                spec = json.loads(args.spec)
+                if args.cmd == "batch":
+                    result = search_batch(
+                        spec, priced_only=args.priced_only, retry_cell=args.retry_cell, **options
+                    )
+                elif args.cmd == "research-optimizer":
+                    result = research_optimizer(spec, recheck=args.recheck, **options)
+                else:
+                    result = search_anywhere(spec, **options)
                 if args.save:
                     write_json_atomic(result, Path(args.save))
             except (ValueError, OSError) as exc:
@@ -2274,6 +2389,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
             if "progress" in result:
                 print(result["status"], result["completeness"], result["error_code"] or "")
+                if "remaining_budget" in result:
+                    print("Queries left:", result["remaining_budget"])
+                for trip in result.get("trips", []):
+                    print(
+                        trip["flight"]["route"],
+                        trip["title"],
+                        "quoted",
+                        trip["quoted_total"],
+                        trip["currency"],
+                    )
+                if args.cmd == "research-optimizer":
+                    for row in result["finalists"]:
+                        print("Cell", row["cell"], row["route"], row["price"], row["currency"])
                 print("  ".join(f"{n} {k}" for k, n in result["progress"].items()))
                 for cell in result["cells"]:
                     params = cell["params"]

@@ -16,6 +16,50 @@ from viajante.control import controlled
 from viajante.mcp_handlers import _with_search_lock
 
 
+def research_optimizer_tool(
+    research: Mapping[str, object],
+    *,
+    batch_id: str | None = None,
+    budget: int = 0,
+    cursor: int = 0,
+    limit: int = 5,
+    full: bool = False,
+    recheck: int | None = None,
+    deadline_seconds: float | None = None,
+) -> Mapping[str, object]:
+    return research_optimizer(
+        research,
+        batch_id=batch_id,
+        budget=budget,
+        cursor=cursor,
+        limit=limit,
+        full=full,
+        recheck=recheck,
+        deadline_seconds=deadline_seconds,
+    )
+
+
+def search_anywhere_tool(
+    anywhere: Mapping[str, object],
+    *,
+    batch_id: str | None = None,
+    budget: int = 0,
+    cursor: int = 0,
+    limit: int = 5,
+    full: bool = False,
+    deadline_seconds: float | None = None,
+) -> Mapping[str, object]:
+    return search_anywhere(
+        anywhere,
+        batch_id=batch_id,
+        budget=budget,
+        cursor=cursor,
+        limit=limit,
+        full=full,
+        deadline_seconds=deadline_seconds,
+    )
+
+
 class _Schedule:
     def __init__(self, grid: _Grid, cap: int):
         self.grid = grid
@@ -28,7 +72,8 @@ class _Schedule:
 
     def restore(self, db: sqlite3.Connection, start: int) -> None:
         db.execute(
-            "CREATE TABLE IF NOT EXISTS agenda(id INTEGER PRIMARY KEY, idx INTEGER UNIQUE, attempts INTEGER, stay TEXT)"
+            "CREATE TABLE IF NOT EXISTS agenda(id INTEGER PRIMARY KEY, "
+            "idx INTEGER UNIQUE, attempts INTEGER, stay TEXT)"
         )
         for i, idx, attempts, stay, expires, data in db.execute(
             "SELECT id,idx,attempts,stay,expires,data FROM agenda JOIN cells USING(id) ORDER BY id"
