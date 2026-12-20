@@ -10,6 +10,7 @@ Examples use April 2027; replace them if they are not in the future.
 Release history is in the [changelog](../CHANGELOG.md).
 
 - [Flights](#flights)
+- [Research grids and local comparisons](#research-grids-and-local-comparisons)
 - [Dates and flexible travel](#dates-and-flexible-travel)
 - [Explore destinations](#explore-destinations)
 - [Hotels](#hotels)
@@ -448,6 +449,116 @@ and check its `evidence_id`. These are unprotected separate tickets. The
 total excludes ranking buffers. Check the original offers with
 `validate_itinerary`, recheck each fare and confirm transfer requirements.
 
+## Research grids and local comparisons
+
+`viajante batch`, Python `search_batch(spec, ...)` and MCP `search_batch`
+share the same JSON spec. Start with a local plan; it sends nothing:
+
+```bash
+spec='{"origins":["JFK","JFK"],"destinations":["NRT","LHR"],"windows":[["2027-04-12","2027-04-14"]],"nights":[0,7],"parties":[{"adults":2}],"filters":{"max_stops":1}}'
+viajante batch "$spec" --save /tmp/grid-plan.json
+```
+
+That is 24 combinations, 12 duplicates, 12 valid. Equal airports and routes
+within one metro are discarded after deduplication. Use individual airports.
+Windows are inclusive, up to 366 days each; overlapping days count once.
+Zero nights means one-way. Positive lengths (up to 365) request **packages**.
+Flight currency is explicit or inferred separately per origin. Google public
+pages only. Estimates count search pages for the full grid including possible
+retries and return selections, not consent, redirects or browser assets.
+
+For stays replace both airport lists with `locations` and name a currency:
+
+```json
+{"spec":{"locations":["Kyoto","Osaka"],"windows":[["2027-04-12","2027-04-12"]],"nights":[3],"currency":"JPY","parties":[{"adults":2,"rooms":1},{"adults":6,"rooms":2}],"providers":["google","booking"],"filters":{"entire_home":true,"free_cancellation":true}}}
+```
+
+The outer `spec` is the MCP argument. Stays need positive nights. Default:
+Google, two adults and one room (flights: one adult). Booking requires the
+browser extra. Search Skiplagged alone in USD with explicit
+`free_cancellation:false`. A `near` point (`lat`, `lng`) is the same across
+the grid. Use separate specs for different lifts, town centres or landmarks.
+`max_distance_km` is straight-line, not walking distance or ski access.
+
+Keep the original spec and `batch_id`. A positive `budget` permits 1–31 new
+logical searches **per call**, not a hard HTTP request count. For example,
+only if you want to contact the provider:
+
+```bash
+id=$(python -c 'import json; print(json.load(open("/tmp/grid-plan.json"))["batch_id"])')
+viajante batch "$spec" --batch-id "$id" --budget 1 --deadline-seconds 30
+viajante batch "$spec" --batch-id "$id" --cursor 0 --limit 1 --full --save /tmp/grid-cell.json
+```
+
+The second call reads local evidence only. `cursor` is a zero-based cell
+index, independent of the execution position. Use `next_cursor` to page
+through allocated cells (default five, at most 31) and `next_index` to see
+where a new wave starts. `full:true` returns the original report including
+errors and offer evidence. No new live ledger selections are issued. Use
+`batch_id` + index + offer position within the retrieved report, not a hotel
+selection ID from another process. For packaged flights, timings and stops
+in the short view describe the outbound; check both legs in the full report.
+
+Check `progress`, `stopped` and `completeness` before using prices. A recorded
+cooldown can stop a wave before any work. Never loop or bypass it. Cancel the
+MCP request, pass a Python `threading.Event` as `cancel`, or interrupt the CLI.
+Completed cells persist. `uncertain` means a request may have gone out;
+`expired` means the five-minute window has closed. Read historical reports
+with `full`, never as current prices. Resuming skips all allocated cells.
+Only after an explicit decision, use `retry_cell` (`--retry-cell`) with
+`budget=1` for a failed, uncertain or expired cell; this replaces that cell.
+No past-date shopping. Changed specs, schemas or package versions do not
+reuse a checkpoint. Keep local state private; checkpoints are not auto-deleted.
+
+### Local price arithmetic
+
+`viajante compare "$quotes" --reference a`, Python
+`compare_quotes(quotes, reference="a")` and the MCP tool of the same name
+take 1–256 **caller-supplied** rows. Example shape, with placeholders for
+the caller's data:
+
+```text
+{"id":"a","provider":"<seller>","kind":"package","origin":"SYD","destination":"NRT",
+ "date":"2027-04-12","nights":7,"adults":2,"priced_adults":2,"basis":"group",
+ "currency":"AUD","amount":<quoted amount>,"extra_fees":<additional mandatory fees>,
+ "taxes_included":true,"refund":"non_refundable","cabin":"economy",
+ "minutes":<whole itinerary minutes>,"stops":<whole itinerary stops>}
+```
+
+Use `one_way`, `package`, `split` or `stay`, `group` or `person`. Stays need
+`location`, `rooms` and a named destination airport instead of origin, cabin
+and flight metrics. Supply `priced_rooms` and `priced_adults` only if proved.
+Never use a property capacity to fill them. Taxes must be included and extra
+fees known in the same basis (zero only if proved). Omit unknown fields.
+`delta` and `delta_pct` use the named reference and matching scopes, including
+`free` vs `non_refundable`; `conditional` or missing terms do not compare.
+`non_dominated` uses only comparable complete triples of cost, minutes and
+stops. A null is not a tie. Each cell retains its input. No FX or Skiplagged.
+`combine_with` (`--combine-with`) adds only a compatible group package and
+stay with the same destination airport, dates, adult count and currency.
+This is arithmetic, not proof of arrival time, room capacity or availability.
+
+### Imported tariffs
+
+Read a local copy of the [GSA FY2027 CSV](https://www.gsa.gov/system/files/awards_2027.csv)
+or the English [Parks Canada Banff fee page](https://parks.canada.ca/pn-np/ab/banff/visit/tarifs-fees).
+No files are bundled. Respect the publishers' terms and attribution.
+
+```bash
+viajante tariffs gsa --route BOS-DCA --departure-date 2027-04-12 --import-file awards_2027.csv
+viajante tariffs banff --import-file banff.html
+```
+
+Omit `--import-file` to read the installed copy. Python `lookup_tariffs`
+also accepts `import_file=Path(...)`. MCP `lookup_tariffs` only reads:
+`{"catalog":"gsa","route":"BOS-DCA","departure_date":"2027-04-12"}` or
+`{"catalog":"banff"}`. `imported_at` is local file time, not a provider
+observation. The hash identifies the file, not its authenticity.
+GSA coach fares are **eligible official travel only**, USD per person one
+way; domestic fares omit some charges. Parks Canada oTENTik rates are CAD
+per unit for one night with separate service fees, not a total or a capacity
+claim. Neither import confirms inventory or a bookable quote.
+
 ## Dates and flexible travel
 
 Use `dates` to compare departure dates across an inclusive window of up to
@@ -817,6 +928,9 @@ Reports include query status, quote currency, and returned offers or error
 details. A round-trip offer with a complete outbound segment identity links to
 the return search for that outbound. The return is still unselected. The query
 keeps the original search link. Both links have evidence kind `query`.
+`evidence.link_precision` distinguishes `outbound_selected` from `query`.
+`journey_id` links equal sequences of flight numbers, airports and unambiguous
+UTC departures without merging the original offers. It is not an evidence ID.
 Optional information, such as booking links and same-route medians,
 appears only when it can be determined. Offers retain source text alongside
 parsed fields. The report types and JSON fields are defined in
@@ -1032,12 +1146,12 @@ those signatures into the client schema.
 
 ### MCP client compatibility
 
-- **Annotations and titles.** All 24 tools carry a title and annotations
+- **Annotations and titles.** All 27 tools carry a title and annotations
   (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`),
-  except `watch_price`, which writes (it saves the watch and records the
-  observation): `readOnlyHint: false`, `idempotentHint: false`,
+  except `watch_price` and `search_batch`, which can write local state:
+  `readOnlyHint: false`, `idempotentHint: false`,
   `destructiveHint: false`. `openWorldHint` is `true` for the tools that ask a
-  provider (`search_flights`, `search_dates`, `search_flex`, `search_explore`,
+  provider (`search_batch`, `search_flights`, `search_dates`, `search_flex`, `search_explore`,
   `search_hotels`, `search_hotel_rooms`, `search_trip`, `search_split_tickets`,
   `search_hidden_city`, `recheck_offer`, `watch_price`, `get_hotel_details`)
   and `false` for the local ones. `get_hotel_details` with `room_rates` false

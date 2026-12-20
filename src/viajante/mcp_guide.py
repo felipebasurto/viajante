@@ -110,6 +110,8 @@ Tools: search_flights, search_dates, search_flex, search_explore,
 search_hotels, search_hotel_rooms, search_trip, lookup_airports, search_hidden_city,
 compare_awards, lookup_transfers, validate_itinerary, plan_stay_blocks,
 split_stay_costs, verify_answer, get_runtime_info.
+Also search_batch (local plan; checkpoint reads and waves take the search lock),
+compare_quotes and lookup_tariffs (local, may run during searches).
 Also combine_flights and get_travel_memory, both local reads that may run during a search.
 Also search_split_tickets (see Split tickets), a search that takes the one-search lock.
 Also recheck_offer, a search that takes the one-search lock (see Re-checking an offer).

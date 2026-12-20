@@ -86,6 +86,13 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   the original stay. A quote whose provider does not echo adults, rooms, and
   dates comes back partial. A read does not evict stored searches.
 - search_trip: flights then hotels. Same currency. Default hotel source google.
+- search_batch: plan a flight or stay grid locally. Only a positive budget
+  and exact batch_id shop new cells. Read with budget=0, cursor and full=true.
+  Never retry uncertain cells implicitly. Expired cells are historical only.
+- compare_quotes: local costs, differences and price/time/stops frontier within
+  compatible scopes. Caller-supplied data, not live search evidence.
+- lookup_tariffs: local GSA official travel and Banff lodging rate sheets.
+  Imports do not prove availability or occupancy.
 - search_split_tickets: opt-in separately ticketed itineraries from real one-way quotes (hub self-transfer for a one-way route; mixed one-ways for trip=rt). Capped extra searches. Not protected: a missed connection between tickets is not rebooked, bags may need re-checking. Total is null across currencies; no FX.
 - lookup_airports: offline city, IATA, or metro lookup. Does not pick a hub.
 - recheck_offer: one fresh Google Flights search (never cached) that matches an earlier
@@ -141,7 +148,8 @@ Every result (except lookup_airports) opens with an envelope: status, completene
 
 One search at a time in the MCP process. Every tool has a title and annotations;
 open-world for the search tools, `recheck_offer`, `watch_price`, and `get_hotel_details`
-(`room_rates` false still runs during a search). `watch_price` writes. Bad input fails the call with
+(`room_rates` false still runs during a search). `watch_price` and `search_batch`
+can write local state. Bad input fails the call with
 JSON text `{"error": {"code": "invalid_parameter", "field": ..., "message": ...}}`
 after the SDK's exact `Error executing tool <name>: ` prefix (`field` null when not provable). Needs `mcp>=2.3.0`.
 

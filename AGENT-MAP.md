@@ -14,6 +14,8 @@
 - Offer normalization, LCC buffer, flight ranking, per-query recommendation: `src/viajante/flight_offers.py`
 - Google refusals the public page cannot verify (`GoogleFlightsUnsupported`, capability preflight, leg match) shared by the public and detail transports: `src/viajante/google_capabilities.py`
 - Flight evidence stamps (Google Flights URLs, offer evidence): `src/viajante/flight_evidence.py`
+- Research grids, checkpoints and wave budgets: `src/viajante/batch.py`; offline scale check: `scripts/check-batch.py`
+- Explicit quote arithmetic and imported public rates: `src/viajante/comparison.py`, `src/viajante/tariffs.py`; [usage](docs/usage.md#research-grids-and-local-comparisons)
 - Round-trip / multi-city next-leg completion and package filters: `src/viajante/flight_packages.py`
 - Search loop, `search_flights`, or `get_flights`: `src/viajante/flights.py`; Google failure classification: `src/viajante/google_flights_public.py` (`classify_failure`)
 - Per-query `recommendation` algorithm (requirements, relaxation, score, shortlist): `src/viajante/recommend.py`; its output types and JSON: `src/viajante/models_flights.py`

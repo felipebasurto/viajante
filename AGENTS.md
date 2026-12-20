@@ -34,16 +34,20 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 
 - CLI (`viajante <cmd> --help`): `flights` (`--split-tickets`), `dates`, `flex`,
   `explore`, `airports`, `hotels`, `hotel-rooms`, `trip`, `hidden-city`,
-  `awards`, `points`, `recheck-offer`, `history`, `watch`, `bench`, `feedback`.
+  `awards`, `points`, `recheck-offer`, `history`, `watch`, `batch`, `compare`,
+  `tariffs`, `bench`, `feedback`.
 - MCP (stdio, or opt-in loopback Streamable HTTP): `search_flights`,
   `search_dates`, `search_flex`, `search_trip`, `search_explore`,
   `lookup_airports`, `search_hotels`, `search_hotel_rooms`, `get_hotel_details`,
   `search_split_tickets`, `search_hidden_city`, `compare_awards`,
   `lookup_transfers`, `validate_itinerary`, `recheck_offer`, `plan_stay_blocks`,
   `split_stay_costs`, `verify_answer`, `price_history`, `watch_price`,
-  `combine_flights`, `get_travel_memory`, `get_runtime_info`, `get_guide`. Signatures: `src/viajante/mcp_handlers.py` (derived into the client schema by `mcp_server.py`).
+  `combine_flights`, `get_travel_memory`, `get_runtime_info`, `get_guide`,
+  `search_batch`, `compare_quotes`, `lookup_tariffs`. Signatures: `src/viajante/mcp_handlers.py`,
+  `batch.py`, `comparison.py`, `tariffs.py` (derived into the client schema by `mcp_server.py`).
 - Library: `get_flights` (a route spec or trip objects; turning prose into a
-  route is the caller's job), the `search_*` functions, `get_hotel_details`, and
+  route is the caller's job), the `search_*` functions, `get_hotel_details`,
+  `compare_quotes`, `lookup_tariffs`, and
   `validate_itinerary`.
 - `proxy` (CLI `--proxy`, MCP `proxy`) applies to flights, dates, flex, explore.
 - A skill's CLI sketch is not argparse. If a flag in a skill is missing from
@@ -233,7 +237,7 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 - A series is one query key in one currency. Series are never merged or converted,
   and one observation is no trend. Never forecast or estimate a missing day.
 - `watch_price` runs only when called: no scheduler, no notification. A proxy is
-  never stored. `watch_price` is the one tool here that writes.
+  never stored. Only `watch_price` writes price history on demand.
 - Every watch run bypasses the MCP replay cache for a fresh search, under the
   one-search lock and provider cooldown. Only a successful priced search records
   an observation; repeated calls are separate provider requests.
@@ -263,6 +267,11 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 - A currency different from the offer's own is refused, never converted.
 
 ## MCP control
+
+- `search_batch` plans locally. Only a positive budget with the exact plan ID
+  may shop. Checkpoints are private, not live ledger entries. Never replay
+  uncertain or expired cells automatically. `lookup_tariffs` reads local imports
+  only. Neither tariffs nor `compare_quotes` inputs prove live availability.
 
 - Keep one primary task per tool. `get_guide()` returns the full resource.
   Topic `choose` lists tasks and a tool name returns its call templates.
