@@ -10,13 +10,16 @@ from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 from test_booking import provider_card
+from test_flights import overnight_card
 from test_hotels import FakeSource, _two_stays, card, offer
 from test_split import NOW, _offer, _ok
-from viajante import search_batch
+from test_validate_itinerary import _row, _status
+from viajante import search_batch, validate_itinerary
 from viajante.booking import BookingHotelsSource
 from viajante.cli import main
 from viajante.cli_report import _join_cancellation_rows
 from viajante.flight_evidence import _stamp_offer_evidence
+from viajante.flight_filters import _passes_overnight_filters
 from viajante.hotels import _normalize_card
 from viajante.models import FlightQuery, HotelPage, OfferEvidence, RawJourneyLeg, RawSegment
 
@@ -195,6 +198,49 @@ class ResearchEvidence(unittest.TestCase):
         self.assertIsNone(first["connection_protected"])
         self.assertIsNone(second["overnight"])
         self.assertIsNone(second["airport_change"])
+
+    def test_same_local_dates_drive_overnight_evidence_filter_and_validation(self):
+        day = date(*_isolate.FROZEN_TODAY)
+        for offset, clock, expected in (
+            (0, "12:00", False),
+            (1, "12:00", True),
+            (0, "08:00", None),
+        ):
+            with self.subTest(offset=offset, clock=clock):
+                raw = overnight_card(
+                    city="NRT", inbound_arr="10:00", outbound_dep=clock, hours=None
+                )
+                a, b = raw.legs[0].segments
+                segments = (
+                    replace(a, arrival_date=day, arrival_timezone="Asia/Tokyo"),
+                    replace(
+                        b,
+                        departure_date=day + timedelta(days=offset),
+                        departure_timezone="Asia/Tokyo",
+                    ),
+                )
+                leg = replace(raw.legs[0], segments=segments)
+                raw = replace(raw, legs=(leg,))
+                self.assertIs(leg.to_dict()["connections"][0]["overnight"], expected)
+                self.assertIs(
+                    _passes_overnight_filters(raw, no_overnight=("any",)), expected is False
+                )
+                self.assertIs(
+                    _passes_overnight_filters(raw, require_overnight=("any",)), expected is True
+                )
+                row = _row(
+                    "JFK",
+                    "BKK",
+                    str(day),
+                    evidence_id="test",
+                    stops_count=1,
+                    segments=[dict(s.to_dict()) for s in segments],
+                )
+                result = validate_itinerary([row], {"no_overnight": True}, currency="USD")
+                self.assertEqual(
+                    _status(result, "no_overnight"),
+                    {True: "fail", False: "pass", None: "unknown"}[expected],
+                )
 
     def test_transfer_gap_uses_actual_instants_not_wall_clock_difference(self):
         day = date(*_isolate.FROZEN_TODAY)

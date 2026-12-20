@@ -1,6 +1,6 @@
 """Local civil times become instants only when the timezone resolves uniquely."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Mapping, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -45,3 +45,27 @@ def segment_instant(segment: Mapping[str, object], endpoint: str) -> Optional[da
     except ValueError:
         return None
     return local_instant(civil, segment.get(f"{endpoint}_timezone"))
+
+
+def connection_times(
+    inbound: Mapping[str, object], outbound: Mapping[str, object]
+) -> tuple[Optional[float], Optional[bool]]:
+    """Elapsed UTC minutes and calendar crossing in one local zone."""
+    arrival = segment_instant(inbound, "arrival")
+    departure = segment_instant(outbound, "departure")
+    minutes = None
+    if arrival and departure and departure >= arrival:
+        minutes = (departure - arrival).total_seconds() / 60
+    elif inbound.get("arrival") and outbound.get("departure"):
+        return None, None
+    zone = inbound.get("arrival_timezone")
+    if not zone or zone != outbound.get("departure_timezone"):
+        return minutes, None
+    start, end = inbound.get("arrival_date"), outbound.get("departure_date")
+    if not isinstance(start, str) or not isinstance(end, str):
+        return minutes, None
+    try:
+        days = (date.fromisoformat(end) - date.fromisoformat(start)).days
+    except ValueError:
+        return minutes, None
+    return minutes, days > 0 if days >= 0 else None

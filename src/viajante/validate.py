@@ -6,7 +6,7 @@ import math
 from datetime import date, datetime, timezone
 from typing import Mapping, Optional, Sequence
 
-from viajante.flight_filters import _overnight_from_owned_clocks, parse_named_clock
+from viajante.flight_filters import _connection_night, parse_named_clock
 from viajante.models import ConstraintCheck, ItineraryValidationReport, normalize_currency
 from viajante.models_common import require_mapping as _mapping
 from viajante.parsers import clock_minutes as _clock_minutes
@@ -485,13 +485,7 @@ def _overnight_check(
             if not segments:
                 return _status("no_overnight", "unknown", "individual segment clocks are missing")
             for inbound, outbound in zip(segments, segments[1:], strict=False):
-                arrival = inbound.get("arrival")
-                departure = outbound.get("departure")
-                overnight = _overnight_from_owned_clocks(
-                    arrival if isinstance(arrival, str) else None,
-                    departure if isinstance(departure, str) else None,
-                    None,
-                )
+                overnight = _connection_night(inbound, outbound)
                 if overnight is None:
                     return _status("no_overnight", "unknown", "a connection night is not provable")
                 if overnight:

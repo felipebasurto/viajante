@@ -5,13 +5,14 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Optional, Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 from viajante.airports import is_known_iata, place_label_codes
 from viajante.google_flights_rpc import RawFlightCard
 from viajante.models import FlightOffer, RawJourneyLeg, RawLayover
 from viajante.parsers import clock_minutes as _clock_minutes
 from viajante.parsers import parse_duration_hours, parse_stops_count
+from viajante.temporal import connection_times
 
 _CLOCK_TOKEN = re.compile(
     r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$",
@@ -454,6 +455,21 @@ def _overnight_from_owned_clocks(
     return None
 
 
+def _connection_night(
+    inbound: Mapping[str, object], outbound: Mapping[str, object], hours: Optional[float] = None
+) -> Optional[bool]:
+    arrival, departure = inbound.get("arrival"), outbound.get("departure")
+    if not isinstance(arrival, str) or not isinstance(departure, str):
+        return None
+    if inbound.get("arrival_timezone") and outbound.get("departure_timezone"):
+        if inbound["arrival_timezone"] != outbound["departure_timezone"]:
+            return None
+        if inbound.get("arrival_date") and outbound.get("departure_date"):
+            minutes, night = connection_times(inbound, outbound)
+            return night if minutes is not None else None
+    return _overnight_from_owned_clocks(arrival, departure, hours)
+
+
 def _leg_layover_nights(
     leg: RawJourneyLeg,
 ) -> tuple[tuple[_ConnectionPlace, Optional[bool]], ...]:
@@ -463,9 +479,10 @@ def _leg_layover_nights(
     events: list[tuple[_ConnectionPlace, Optional[bool]]] = []
     for index, place in enumerate(places):
         hours = lays[index].hours if index < len(lays) else None
-        arr = segs[index].arrival if index < len(segs) else None
-        dep = segs[index + 1].departure if index + 1 < len(segs) else None
-        events.append((place, _overnight_from_owned_clocks(arr, dep, hours)))
+        night = None
+        if index + 1 < len(segs):
+            night = _connection_night(segs[index].to_dict(), segs[index + 1].to_dict(), hours)
+        events.append((place, night))
     return tuple(events)
 
 

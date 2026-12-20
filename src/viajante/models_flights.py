@@ -46,7 +46,7 @@ from viajante.models_common import (
     _store_nearby_label,
     format_typical_deal,
 )
-from viajante.temporal import segment_instant
+from viajante.temporal import connection_times, segment_instant
 
 
 def _require_shop_fields(trip: Trip) -> None:
@@ -394,20 +394,7 @@ class RawJourneyLeg:
         }
         connections = []
         for i, (a, b) in enumerate(pairwise(self.segments)):
-            arrival = segment_instant(segments[i], "arrival")
-            departure = segment_instant(segments[i + 1], "departure")
-            minutes = None
-            if arrival and departure and departure >= arrival:
-                minutes = (departure - arrival).total_seconds() / 60
-            overnight = None
-            if (
-                a.arrival_timezone
-                and a.arrival_timezone == b.departure_timezone
-                and a.arrival_date
-                and b.departure_date
-                and a.arrival_date <= b.departure_date
-            ):
-                overnight = a.arrival_date < b.departure_date
+            minutes, overnight = connection_times(segments[i], segments[i + 1])
             connections.append(
                 {
                     "airport_change": a.destination != b.origin
