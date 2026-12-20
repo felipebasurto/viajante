@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
+from itertools import pairwise
 from typing import (
     AbstractSet,
     Callable,
@@ -45,6 +46,7 @@ from viajante.models_common import (
     _store_nearby_label,
     format_typical_deal,
 )
+from viajante.temporal import segment_instant
 
 
 def _require_shop_fields(trip: Trip) -> None:
@@ -355,6 +357,10 @@ class RawSegment:
         _put_present(payload, "carrier", self.carrier)
         _put_present(payload, "operated_by", self.operated_by)
         _put_present(payload, "duration_minutes", self.duration_minutes)
+        for endpoint in ("departure", "arrival"):
+            instant = segment_instant(payload, endpoint)
+            if instant is not None:
+                payload[f"{endpoint}_utc"] = _iso_z(instant)
         return payload
 
 
@@ -377,7 +383,7 @@ class RawJourneyLeg:
     layovers: Tuple[RawLayover, ...] = ()
 
     def to_dict(self) -> Mapping[str, object]:
-        return {
+        payload: dict[str, object] = {
             "departure": self.departure,
             "arrival": self.arrival,
             "duration": self.duration,
@@ -385,6 +391,21 @@ class RawJourneyLeg:
             "segments": [segment.to_dict() for segment in self.segments],
             "layovers": [layover.to_dict() for layover in self.layovers],
         }
+        connections = []
+        for a, b in pairwise(self.segments):
+            overnight = None
+            if (
+                a.arrival_timezone and a.arrival_timezone == b.departure_timezone
+                and a.arrival_date and b.departure_date and a.arrival_date <= b.departure_date
+            ):
+                overnight = a.arrival_date < b.departure_date
+            connections.append({
+                "airport_change": a.destination != b.origin if a.destination and b.origin else None,
+                "overnight": overnight,
+                "connection_protected": None,
+            })
+        _put_truthy(payload, "connections", connections)
+        return payload
 
 
 def _located_layover(layover: RawLayover) -> bool:

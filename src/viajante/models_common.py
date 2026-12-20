@@ -294,6 +294,7 @@ class OfferEvidence:
     offer_url: Optional[str]
     url_kind: UrlEvidenceKind
     source: Literal["google_flights"] = "google_flights"
+    outbound_selected: bool = False
 
     def __post_init__(self) -> None:
         if not self.evidence_id.strip():
@@ -305,6 +306,10 @@ class OfferEvidence:
             raise ValueError("query URL evidence needs a query_url")
         if self.url_kind == "none" and (self.query_url or self.offer_url):
             raise ValueError("none URL evidence cannot carry a URL")
+        if self.outbound_selected and (
+            self.url_kind != "query" or not self.offer_url or self.query_url == self.offer_url
+        ):
+            raise ValueError("A selected outbound needs a distinct return search URL")
 
     def to_dict(self) -> Mapping[str, object]:
         retrieved_at = self.retrieved_at
@@ -320,6 +325,7 @@ class OfferEvidence:
             "query_url": self.query_url,
             "offer_url": self.offer_url,
             "url_kind": self.url_kind,
+            "link_precision": "outbound_selected" if self.outbound_selected else self.url_kind,
         }
 
 

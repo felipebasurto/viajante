@@ -100,6 +100,9 @@ def _stamp_offer_evidence(
                 query_url=query_url,
                 offer_url=offer_url,
                 url_kind=url_kind,
+                outbound_selected=bool(
+                    isinstance(result.query, RoundTrip) and offer_url and offer_url != query_url
+                ),
             ),
             completeness=None,
         )

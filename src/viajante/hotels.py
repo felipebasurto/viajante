@@ -57,6 +57,7 @@ from viajante.models import (
     SearchErrorCode,
 )
 from viajante.models_common import DEFAULT_TOP, ISO_4217_CODES
+from viajante.models_hotels import property_key
 from viajante.orchestration import (
     classify_failure,
     inter_query_delay_seconds,
@@ -264,17 +265,16 @@ def _sorted_deduplicated_offers(
             _normalized_text(offer.title),
         ),
     )
-    seen: set[tuple[str, str, float]] = set()
+    seen: set[tuple] = set()
     deduplicated: list[HotelOffer] = []
     for offer in rows:
-        identity = (
-            _normalized_text(offer.title),
-            _normalized_text(offer.address),
-            offer.total_price,
-        )
-        if identity in seen:
-            continue
-        seen.add(identity)
+        key = property_key(offer)
+        if key is not None:
+            identity = (key, offer.total_price, offer.priced_adults, offer.cancellation_evidence,
+                        offer.details, offer.beds, offer.bedrooms, offer.sleeps)
+            if identity in seen:
+                continue
+            seen.add(identity)
         deduplicated.append(offer)
     return tuple(deduplicated)
 

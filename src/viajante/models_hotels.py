@@ -327,11 +327,16 @@ class HotelSearchReport:
         return payload
 
 
-def _property_key(offer: "HotelOffer") -> Tuple[str, str]:
-    return (
-        " ".join(offer.title.split()).casefold(),
-        " ".join((offer.address or "").split()).casefold(),
-    )
+def property_key(offer: HotelOffer) -> Optional[Tuple[str, str, str]]:
+    """Never align two properties by name alone, even at the same price."""
+    title = " ".join(offer.title.split()).casefold()
+    if offer.provider_id:
+        return title, "provider", offer.provider_id
+    address = " ".join((offer.address or "").split()).casefold()
+    point = ""
+    if offer.latitude is not None and offer.longitude is not None:
+        point = f"{offer.latitude},{offer.longitude}"
+    return (title, address, point) if address or point else None
 
 
 def _property_matrix(
@@ -345,13 +350,13 @@ def _property_matrix(
     """
     if len(queries) < 2:
         return None
-    rows: dict[Tuple[str, str], dict] = {}
+    rows: dict[tuple, dict] = {}
     for index, result in enumerate(queries):
         if not isinstance(result, HotelQuerySuccess):
             continue
-        for offer in result.offers:
+        for position, offer in enumerate(result.offers):
             row = rows.setdefault(
-                _property_key(offer),
+                property_key(offer) or (offer.title.casefold(), "", "", index, position),
                 {
                     "title": offer.title,
                     "address": offer.address,
