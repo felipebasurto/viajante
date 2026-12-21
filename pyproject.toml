@@ -25,7 +25,7 @@ Changelog = "https://github.com/felipebasurto/viajante/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.3.0,<3", "posthog>=8,<9"]
-browser = ["playwright==1.65.2"]
+browser = ["playwright==1.66.1"]
 
 [project.scripts]
 viajante = "viajante.cli:main"
@@ -66,8 +66,8 @@ ignore_missing_imports = true
 dev = [
     "mcp>=2.3.0,<3",
     "posthog>=8,<9",
-    "playwright==1.65.2",
-    "mypy==2.4.1",
+    "playwright==1.66.1",
+    "mypy==2.5.0",
     "pre-commit>=4.3.0",
-    "ruff==0.17.6",
+    "ruff==0.17.8",
 ]
