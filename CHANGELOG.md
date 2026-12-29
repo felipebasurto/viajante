@@ -9,6 +9,13 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-29
+
+### Changed
+
+- The PyPI project page now goes straight from quick start to MCP setup.
+  The CLI, Python API and all 29 MCP tools are unchanged.
+
 ## [1.10.0] - 2026-12-29
 
 ### Added
@@ -898,7 +905,8 @@ history up to commit 6ee0fb7.
 
 First public release.
 
-[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.10.0...main
+[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.10.1...main
+[1.10.1]: https://github.com/felipebasurto/viajante/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/felipebasurto/viajante/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/felipebasurto/viajante/compare/v1.8.2...v1.9.0
 [1.8.2]: https://github.com/felipebasurto/viajante/compare/v1.8.1...v1.8.2

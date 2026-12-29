@@ -76,11 +76,6 @@ One-step installs:
 
 Then ask in plain language:
 
-> One of us flies from Madrid (MAD), the other from Barcelona (BCN).
-> Find nonstop flights to Heathrow on the same day eight weeks from today.
-> Keep arrivals within three hours of each other. Show both fares in EUR,
-> the arrival gap and the flight numbers you can verify.
-
 > Find a seven-night round trip from BOS to LHR, departing any day in
 > May 2027. Compare the dates.
 
