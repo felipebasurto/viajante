@@ -6,8 +6,11 @@ import math
 import unittest
 from contextlib import redirect_stdout
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from viajante import airports
 from viajante.airports import (
     METRO_GROUPS,
     airport_geo,
@@ -29,6 +32,19 @@ from viajante.models import FlightQuery
 
 
 class AirportLookupTests(unittest.TestCase):
+    def test_bundled_snapshot_and_unreadable_table_fallback(self) -> None:
+        self.assertEqual(get_airport("BUR").name, "Bob Hope Airport")
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            table, csv = path / "table.gz", path / "airports.csv"
+            csv.write_text("iata,name,city,country\nMAD,,Madrid,ES\n,,,\n", encoding="utf-8")
+            for present in (False, True):
+                if present:
+                    table.write_bytes(b"corrupt")
+                with patch.object(airports, "_package_file", side_effect=[table, csv]):
+                    rows = airports._by_code.__wrapped__()
+                self.assertEqual(rows, {"MAD": airports.Airport("MAD", "MAD", "Madrid", "ES")})
+
     def test_exact_codes_skip_name_index_and_city_cache_respects_limit(self) -> None:
         with patch("viajante.airports._lookup_indexes", side_effect=AssertionError("built")):
             self.assertEqual(lookup_airports("JFK")[0].iata, "JFK")

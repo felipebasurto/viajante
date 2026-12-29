@@ -1,4 +1,4 @@
-"""Exact top-k separate-ticket paths over ordered pools of observed one-way offers."""
+"""Cheapest and Pareto-optimal paths over ordered pools of observed one-way tickets."""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
-from itertools import islice
-from typing import Mapping, Optional, Sequence
+from itertools import groupby, islice
+from typing import Iterable, Mapping, Optional, Sequence
 
-from viajante.airports import airport_geo
 from viajante.evidence import search_snapshot
-from viajante.temporal import segment_instant
+from viajante.models_common import _iso_z
+from viajante.temporal import segment_instant, zoned_segment
 
 MAX_LEGS = 6
 MAX_OFFERS = 100
@@ -30,16 +30,32 @@ class _Ticket:
     arrival: datetime
     retrieved_at: str
     needs_bag_verify: bool
+    return_departure: Optional[datetime] = None
+    return_arrival: Optional[datetime] = None
 
 
-def _instant(segment: dict, end: str, airport: str) -> Optional[datetime]:
-    field = end + "_timezone"
-    if not segment.get(field):
-        geo = airport_geo(airport)
-        if geo is None:
+def _journey_times(
+    leg: dict, origin: str, destination: str, departure_date: str
+) -> Optional[tuple[datetime, datetime]]:
+    segments = leg.get("segments")
+    if not segments or segments[0].get("departure_date") != departure_date:
+        return None
+    airport = origin
+    first = previous = None
+    for segment in segments:
+        end = segment.get("destination")
+        if not end or segment.get("origin") != airport:
             return None
-        segment = {**segment, field: geo[0]}
-    return segment_instant(segment, end)
+        timed = zoned_segment(segment)
+        dep = segment_instant(timed, "departure")
+        arr = segment_instant(timed, "arrival")
+        if dep is None or arr is None or dep >= arr or (previous and dep < previous):
+            return None
+        first = first or dep
+        airport, previous = end, arr
+    if not first or not previous or airport != destination:
+        return None
+    return first, previous
 
 
 def _ticket(index: int, query: dict, offer: dict, currency: str) -> Optional[_Ticket]:
@@ -56,33 +72,28 @@ def _ticket(index: int, query: dict, offer: dict, currency: str) -> Optional[_Ti
     if not proof.get("evidence_id") or not proof.get("retrieved_at"):
         return None
     legs = offer.get("legs")
-    if not isinstance(legs, list) or len(legs) != 1 or not legs[0].get("segments"):
+    round_trip = query.get("trip") == "rt"
+    if not isinstance(legs, list) or len(legs) != (2 if round_trip else 1):
         return None
-    segments = legs[0]["segments"]
-    if segments[0].get("departure_date") != query["departure_date"]:
+    origin, destination = query["origin"], query["destination"]
+    outbound = _journey_times(legs[0], origin, destination, query["departure_date"])
+    if outbound is None:
         return None
-    airport = query["origin"]
-    first = previous = None
-    for segment in segments:
-        destination = segment.get("destination")
-        if not destination or segment.get("origin") != airport:
+    inbound = None
+    if round_trip:
+        inbound = _journey_times(legs[1], destination, origin, query["return_date"])
+        if inbound is None or inbound[0] < outbound[1]:
             return None
-        dep = _instant(segment, "departure", airport)
-        arr = _instant(segment, "arrival", destination)
-        if dep is None or arr is None or dep >= arr or (previous and dep < previous):
-            return None
-        first = first or dep
-        airport, previous = destination, arr
-    if not first or not previous or airport != query["destination"]:
-        return None
     return _Ticket(
         index,
         proof["evidence_id"],
         Decimal(str(price)),
-        first,
-        previous,
+        outbound[0],
+        outbound[1],
         proof["retrieved_at"],
         offer["needs_bag_verify"],
+        inbound[0] if inbound else None,
+        inbound[1] if inbound else None,
     )
 
 
@@ -117,12 +128,36 @@ def _pool(ref: Mapping[str, object]) -> tuple[dict, str, dict, list, bool]:
 _Path = tuple[Decimal, tuple[int, ...]]
 
 
+def _elapsed(
+    pools: list[list[_Ticket]], path: tuple[int, ...], end: Optional[datetime] = None
+) -> timedelta:
+    arrival = end if end is not None else pools[-1][path[-1]].arrival
+    return arrival - pools[0][path[0]].departure
+
+
+def _frontier(
+    paths: Iterable[_Path], pools: list[list[_Ticket]], end: Optional[datetime] = None
+) -> list[_Path]:
+    """Scan in price order. For each fare keep the fastest path, breaking ties by index."""
+    frontier = []
+    shortest = None
+    for cost, group in groupby(paths, key=lambda row: row[0]):
+        duration, path = min((_elapsed(pools, indices, end), indices) for _, indices in group)
+        if shortest is None or duration < shortest:
+            frontier.append((cost, path))
+            shortest = duration
+    return frontier
+
+
 def _paths(
     pools: list[list[_Ticket]],
     minimum: int,
     maximum: Optional[int],
     top: int,
+    *,
+    pareto: bool = False,
 ) -> tuple[int, list[_Path]]:
+    """Count all feasible paths and return either the cheapest k or the entire frontier."""
     if not all(pools):
         return 0, []
     counts = [1] * len(pools[0])
@@ -143,17 +178,32 @@ def _paths(
             right = bisect_right(arrivals, departure - minimum * 60_000_000)
             if (left, right) not in windows:
                 valid = order[left:right]
-                cheapest = heapq.merge(*(best[i] for i in valid if counts[i]))
-                windows[left, right] = sum(counts[i] for i in valid), list(islice(cheapest, top))
+                merged = heapq.merge(*(best[i] for i in valid if counts[i]))
+                if pareto:
+                    # Every prefix here takes the same next ticket. A later first
+                    # departure saves time for every suffix, independent of the
+                    # arrival used for this window. At most one path per start survives.
+                    keep = _frontier(merged, pools, end=ticket.arrival)
+                else:
+                    keep = list(islice(merged, top))
+                windows[left, right] = sum(counts[i] for i in valid), keep
             count, prefixes = windows[left, right]
             next_counts.append(count)
             next_best.append([(cost + ticket.price, path + (j,)) for cost, path in prefixes])
         counts, best = next_counts, next_best
-    return sum(counts), list(islice(heapq.merge(*best), top))
+    merged = heapq.merge(*best)
+    if pareto:
+        return sum(counts), _frontier(merged, pools)
+    return sum(counts), list(islice(merged, top))
 
 
 def combine(
-    legs: Sequence[Mapping[str, object]], minimum: int, maximum: Optional[int], top: int
+    legs: Sequence[Mapping[str, object]],
+    minimum: int,
+    maximum: Optional[int],
+    top: int,
+    *,
+    pareto: bool = False,
 ) -> tuple[dict, bool]:
     if not 2 <= len(legs) <= MAX_LEGS:
         raise ValueError(f"legs must contain 2 to {MAX_LEGS} ordered references")
@@ -165,6 +215,8 @@ def combine(
         )
     if type(top) is not int or not 1 <= top <= MAX_TOP:
         raise ValueError(f"top must be an integer from 1 to {MAX_TOP}")
+    if not isinstance(pareto, bool):
+        raise ValueError("pareto must be a boolean")
     pools = []
     inputs = []
     rejected: Counter[str] = Counter()
@@ -206,16 +258,31 @@ def combine(
             }
         )
         pools.append(pool)
-    count, paths = _paths(pools, minimum, maximum, top)
+    count, paths = _paths(pools, minimum, maximum, top, pareto=pareto)
+    frontier_size = len(paths)
+    if pareto and frontier_size > top:
+        paths = paths[:1] if top == 1 else [*paths[: top - 1], paths[-1]]
     itineraries = []
     for total, path in paths:
         tickets = [pool[i] for pool, i in zip(pools, path, strict=True)]
+        comparison: dict[str, object] = {}
+        if pareto:
+            base_total, base_path = paths[0]
+            elapsed = _elapsed(pools, path)
+            comparison = {
+                "departure_utc": _iso_z(tickets[0].departure),
+                "arrival_utc": _iso_z(tickets[-1].arrival),
+                "elapsed_minutes": elapsed // timedelta(minutes=1),
+                "price_delta": float(total - base_total),
+                "minutes_saved": (_elapsed(pools, base_path) - elapsed) // timedelta(minutes=1),
+            }
         itineraries.append(
             {
                 "split_ticket": True,
                 "connection_protected": False,
                 "currency": currency,
                 "total": float(total),
+                **comparison,
                 "connection_minutes": [
                     int((b.departure - a.arrival).total_seconds() // 60)
                     for a, b in zip(tickets, tickets[1:], strict=False)
@@ -232,7 +299,7 @@ def combine(
                 ],
             }
         )
-    return {
+    result: dict[str, object] = {
         "legs": inputs,
         "currency": currency,
         "min_connection_minutes": minimum,
@@ -241,4 +308,11 @@ def combine(
         "eligible_combinations": math.prod(map(len, pools)),
         "feasible_combinations": count,
         "itineraries": itineraries,
-    }, partial
+    }
+    if pareto:
+        result["pareto"] = {
+            "criteria": ["total", "elapsed_minutes"],
+            "frontier_size": frontier_size,
+            "truncated": frontier_size > top,
+        }
+    return result, partial

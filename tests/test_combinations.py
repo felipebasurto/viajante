@@ -52,6 +52,37 @@ class ExactPathTests(unittest.TestCase):
                     )
                 )
                 self.assertEqual(_paths(pools, minimum, maximum, 7), (len(expected), expected[:7]))
+                # First path per equal (price, elapsed) is the lexicographically earliest.
+                points = {}
+                for cost, path in expected:
+                    elapsed = pools[-1][path[-1]].arrival - pools[0][path[0]].departure
+                    points.setdefault((cost, elapsed), path)
+                frontier = sorted(
+                    (cost, path)
+                    for (cost, elapsed), path in points.items()
+                    if not any(
+                        c <= cost and t <= elapsed and (c, t) != (cost, elapsed) for c, t in points
+                    )
+                )
+                self.assertEqual(
+                    _paths(pools, minimum, maximum, 1, pareto=True), (len(expected), frontier)
+                )
+
+    def test_trillion_paths_keep_every_price_time_tradeoff_before_top(self):
+        rng = random.Random(3)
+        pools = [_pool(i * 2, 100, rng) for i in range(6)]
+        for i, pool in enumerate(pools):
+            for j, ticket in enumerate(pool):
+                start = NOW + timedelta(hours=i * 6, minutes=j if i == 0 else 0)
+                pool[j] = replace(
+                    ticket,
+                    departure=start,
+                    arrival=start + timedelta(hours=1),
+                    price=Decimal(1 + j if i == 0 else 1),
+                )
+        count, paths = _paths(pools, 180, None, 2, pareto=True)
+        self.assertEqual(count, 10**12)
+        self.assertEqual(paths, [(Decimal(6 + i), (i, 0, 0, 0, 0, 0)) for i in range(100)])
 
     def test_trillion_paths_have_exact_count_and_a_bounded_shortlist(self):
         rng = random.Random(1)
@@ -138,6 +169,50 @@ class CombinationTests(_State):
             self.assertEqual(data["completeness"], "partial")
             self.assertEqual(data["itineraries"], [])
 
+    def test_pareto_compares_all_feasible_paths_and_preserves_extremes(self):
+        earlier = replace(self.a, departure="04:00", arrival="05:00")
+        middle = replace(self.a, departure="05:00", arrival="06:00")
+        legs = self.shop(
+            _ok(
+                self.q1,
+                [
+                    _offer(10.01, [replace(earlier, departure="03:00")]),
+                    _offer(10.01, [earlier]),
+                    _offer(10.01, [earlier], airline="Tie"),
+                    _offer(10.15, [middle]),
+                    _offer(25.2, [self.a]),
+                    _offer(40, [middle]),
+                    _offer(1, [replace(self.a, arrival="07:01")]),
+                ],
+            ),
+            _ok(self.q2, [_offer(20.02, [self.b])]),
+            _ok(self.q3, [_offer(40.03, [self.c])]),
+        )
+        default = h.combine_flights_tool(legs, top=2)
+        self.assertNotIn("pareto", default)
+        self.assertNotIn("elapsed_minutes", default["itineraries"][0])
+        self.assertEqual([i["total"] for i in default["itineraries"]], [70.06, 70.06])
+        with patch.object(h, "search_flights", side_effect=AssertionError):
+            data = h.combine_flights_tool(legs, pareto=True)
+        self.assertEqual(data["feasible_combinations"], 6)
+        self.assertEqual(data["eligible_combinations"], 7)
+        self.assertEqual(
+            data["pareto"],
+            {"criteria": ["total", "elapsed_minutes"], "frontier_size": 3, "truncated": False},
+        )
+        rows = data["itineraries"]
+        self.assertEqual([r["parts"][0]["offer_index"] for r in rows], [1, 3, 4])
+        self.assertEqual([r["total"] for r in rows], [70.06, 70.2, 85.25])
+        self.assertEqual([r["price_delta"] for r in rows], [0, 0.14, 15.19])
+        self.assertEqual([r["elapsed_minutes"] for r in rows], [780, 720, 660])
+        self.assertEqual([r["minutes_saved"] for r in rows], [0, 60, 120])
+        self.assertTrue(all(r["split_ticket"] and not r["connection_protected"] for r in rows))
+        for top, expected in ((1, [rows[0]]), (2, [rows[0], rows[-1]])):
+            short = h.combine_flights_tool(legs, pareto=True, top=top)
+            self.assertEqual(short["pareto"]["frontier_size"], 3)
+            self.assertTrue(short["pareto"]["truncated"])
+            self.assertEqual(short["itineraries"], expected)
+
     def test_utc_gap_and_ambiguous_clock(self):
         q1 = FlightQuery("LHR", "CDG", DAY)
         leg = _segment("LHR", "CDG", "06:00", "08:00")
@@ -145,6 +220,10 @@ class CombinationTests(_State):
         self.assertEqual(
             h.combine_flights_tool(legs)["itineraries"][0]["connection_minutes"], [420]
         )
+        (row,) = h.combine_flights_tool(legs, pareto=True)["itineraries"]
+        self.assertEqual(row["elapsed_minutes"], 600)
+        self.assertEqual(row["departure_utc"], f"{DAY}T06:00:00Z")
+        self.assertEqual(row["arrival_utc"], f"{DAY}T16:00:00Z")
         # Sunday when UK clocks roll back.
         day = DAY.replace(year=DAY.year + 1, month=10, day=31)
         day -= timedelta(days=(day.weekday() + 1) % 7)
@@ -157,6 +236,11 @@ class CombinationTests(_State):
             ),
         )
         self.assertEqual(h.combine_flights_tool(legs)["itineraries"], [])
+        empty = h.combine_flights_tool(legs, pareto=True)
+        self.assertEqual(empty["completeness"], "partial")
+        self.assertEqual(empty["pareto"]["frontier_size"], 0)
+        self.assertFalse(empty["pareto"]["truncated"])
+        self.assertEqual(empty["itineraries"], [])
 
     def test_only_exact_one_way_references(self):
         legs = self.shop(_ok(self.q1, [_offer(30, [self.a])]), _ok(self.q2, [_offer(20, [self.b])]))
@@ -173,6 +257,7 @@ class CombinationTests(_State):
             dict(top=51),
             dict(min_connection_minutes=-1),
             dict(max_connection_minutes=170),
+            dict(pareto=1),
         ):
             with self.assertRaises(ValueError):
                 h.combine_flights_tool(legs, **options)

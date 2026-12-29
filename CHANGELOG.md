@@ -9,6 +9,53 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-29
+
+### Added
+
+- `matrix` and `search_matrix` plan combinations of airports, departure dates
+  and stay lengths offline. A positive query budget shops one page. Resume
+  with a cursor and compare prices against a specific offer on that page.
+- `airports` and `lookup_airports` accept a radius around an airport or
+  coordinates and an optional scheduled-service filter from OurAirports.
+- `find_meetup` matches groups flying from two to six origins using saved
+  flight offers, arrival gaps and optional shared time on round trips.
+- `get_flight_details` reopens a stored flight by evidence ID with a UTC
+  timeline, airport changes and optional ground-time calculations.
+- `verify_answer` accepts an evidence ID to check a single flight's
+  explicit amounts, currency, dates, clocks, routes, flight numbers and links.
+
+- Packaged round trips show elapsed time at the destination. Use
+  `--outbound-after`, `--return-by`, `--min-stay-hours` and `--sort stay`
+  on `flights`. The same options work in Python and MCP.
+  Pair `--sort stay` with `--pareto` to compare longer stays with fare and
+  stops. `validate_itinerary` also accepts `min_stay_hours`.
+- `compact=true` on MCP flight and hotel searches reduces model input while
+  retaining the full search locally. Each format has its own JSON Patch base.
+- `flights --pareto` and `pareto=true` in MCP flight searches compare fare,
+  duration and stops before the display limit. The terminal and MCP results
+  view show the differences from the first row. Python accepts `pareto=True`.
+- `combine_flights` can compare total fare with elapsed time across feasible
+  separate tickets, including connection waits. Set `pareto=true`.
+
+### Changed
+
+- The CLI loads search providers on demand. Exact airport lookups skip the
+  name index. Radius searches use latitude bands before measuring distances.
+- Matrix previews index routes by destination and create flight queries
+  only for a priced page. Offers shared across lists keep a single evidence ID.
+- [Local measurements](docs/performance.md#local-footprint-and-startup-2026-12-29)
+  cover startup, package size and planning up to 1,860,000 combinations.
+
+### Fixed
+
+- Named local clock filters reject invalid times such as `25:00` before searching.
+- Overlapping deal windows share checks and report a shared winner once.
+  Repeat alerts now use the flight's actual departure date. Existing
+  records keep their original keys until they expire.
+- Deal filters and repeat alerts check original amounts before rounding.
+  A typical range in a different currency cannot qualify a fare.
+
 ## [1.9.0] - 2026-12-23
 
 ### Added
@@ -851,7 +898,8 @@ history up to commit 6ee0fb7.
 
 First public release.
 
-[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.9.0...main
+[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.10.0...main
+[1.10.0]: https://github.com/felipebasurto/viajante/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/felipebasurto/viajante/compare/v1.8.2...v1.9.0
 [1.8.2]: https://github.com/felipebasurto/viajante/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/felipebasurto/viajante/compare/v1.8.0...v1.8.1

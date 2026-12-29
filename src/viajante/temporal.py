@@ -36,6 +36,19 @@ def local_instant(value: datetime, zone: object) -> Optional[datetime]:
     return instant
 
 
+def zoned_segment(segment: dict) -> dict:
+    """Fill omitted IANA names from known endpoints, without changing the saved offer."""
+    from viajante.airports import airport_geo
+
+    for airport, field in (("origin", "departure_timezone"), ("destination", "arrival_timezone")):
+        code = segment.get(airport)
+        if field not in segment and isinstance(code, str):
+            location = airport_geo(code)
+            if location is not None:
+                segment = {**segment, field: location[0]}
+    return segment
+
+
 def segment_instant(segment: Mapping[str, object], endpoint: str) -> Optional[datetime]:
     day, clock = segment.get(f"{endpoint}_date"), segment.get(endpoint)
     if not isinstance(day, str) or not isinstance(clock, str):

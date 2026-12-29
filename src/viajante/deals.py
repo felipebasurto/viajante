@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from itertools import zip_longest
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -23,7 +24,8 @@ from viajante.airports import (
     route_distance_km,
 )
 from viajante.control import SearchDeadline, check_cancelled, controlled
-from viajante.dates import MAX_DATE_WINDOW_DAYS, calendar_trip
+from viajante.dates import MAX_DATE_WINDOW_DAYS, calendar_trip, shift_day
+from viajante.defaults import DEFAULT_QUERY_BUDGET, DEFAULT_SEEN_DAYS
 from viajante.envelope import ENVELOPE_KEYS, stamp_search
 from viajante.evidence import record
 from viajante.explore import MAX_EXPLORE_TOP, search_explore
@@ -52,13 +54,13 @@ from viajante.storage import (
 
 SCHEMA_VERSION = 1
 SEEN_FILE = "seen-deals.json"
-DEFAULT_SEEN_DAYS = 7
-DEFAULT_QUERY_BUDGET = 20
 # ponytail: a fixed 10% counts as a meaningful drop below the alerted price. Upgrade: a flag.
 REALERT_DROP_PCT = 10.0
 # The verification search and the history key it is compared under must use the same options.
 _VERIFY_OPTIONS: dict[str, Any] = {"top": 1, "sort": "fare"}
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
+# Within a run, every check uses the same stay length, passenger, filters and currency.
+_Departure = tuple[str, str, date]
 
 
 @dataclass
@@ -73,8 +75,11 @@ class _Candidate:
     explored_at: Optional[str] = None
 
     @property
-    def key(self) -> tuple[str, str, date]:
+    def key(self) -> _Departure:
         return (self.origin, self.destination, self.start)
+
+    def window(self, days: int) -> tuple[_Departure, ...]:
+        return tuple((self.origin, self.destination, shift_day(self.start, n)) for n in range(days))
 
     @property
     def distance_km(self) -> Optional[int]:
@@ -82,8 +87,12 @@ class _Candidate:
 
     @property
     def explore_fare(self) -> dict[str, Any]:
-        price = self.explore_price
-        return {"price": price, "price_per_km": price_per_km(price, self.distance_km)}
+        price, distance = self.explore_price, self.distance_km
+        return {
+            "price": price,
+            "distance_km": distance,
+            "price_per_km": price_per_km(price, distance),
+        }
 
     def label(self) -> dict[str, object]:
         return {
@@ -112,7 +121,7 @@ class _Run:
     errors: list[dict[str, Any]] = field(default_factory=list)
     removed: dict[str, int] = field(default_factory=dict)
     unsearched: list[dict[str, object]] = field(default_factory=list)
-    found: list[tuple[_Candidate, dict[str, Any]]] = field(default_factory=list)
+    found: dict[str, dict[str, Any]] = field(default_factory=dict)
     checked: Mapping[str, Any] = field(default_factory=dict)
     spent: int = 0
     blocked: bool = False
@@ -128,6 +137,12 @@ class _Run:
     def skipped(self, candidate: _Candidate, reason: str) -> None:
         self.unsearched.append({**candidate.label(), "reason": reason})
         self.rows.append({"query": candidate.label(), "empty_reason": "not_loaded"})
+
+    def keep(self, deal: dict[str, Any]) -> None:
+        # Two windows can pick the same departure. Report and remember that fare once.
+        route = f"{deal['origin']}-{deal['destination']}"
+        key = f"{route}:{deal['departure_date']}:{self.nights or 0}:{self.currency}"
+        self.found[key] = deal
 
 
 def default_start(today: date) -> date:
@@ -162,11 +177,6 @@ def _live(seen: Mapping[str, dict], now: str) -> dict[str, dict]:
     return {key: row for key, row in seen.items() if row["expires_at"] > now}
 
 
-def _seen_key(run: _Run, candidate: _Candidate) -> str:
-    route = f"{candidate.origin}-{candidate.destination}"
-    return f"{route}:{candidate.start.isoformat()}:{run.nights or 0}:{run.currency}"
-
-
 def _remember(alerted: Mapping[str, Mapping[str, Any]], now: datetime, seen_days: int) -> None:
     with exclusive_lock(_seen_path()):
         seen = _live(_load_seen(), now.strftime(_TIME))
@@ -180,19 +190,30 @@ def _remember(alerted: Mapping[str, Mapping[str, Any]], now: datetime, seen_days
         write_json_atomic({"schema_version": SCHEMA_VERSION, "deals": seen}, _seen_path())
 
 
+def _meets_drop(price: Optional[float], reference: Optional[float], minimum: float) -> bool:
+    if price is None or reference is None or reference <= 0:
+        return False
+    before, after = Decimal(str(reference)), Decimal(str(price))
+    return (before - after) * 100 >= before * Decimal(str(minimum))
+
+
 def _failed_filter(deal: Mapping[str, Any], filters: Mapping[str, Any]) -> Optional[str]:
-    """The first named filter a fare does not prove it meets. Unknown never passes."""
-    ceilings = {"max_price": "price", "max_price_per_km": "price_per_km"}
-    floors = {
-        "min_below_typical_pct": "below_typical_low_pct",
-        "min_drop_pct": "drop_from_prior_low_pct",
-    }
-    for name, key in ceilings.items():
-        if name in filters and (deal.get(key) is None or deal[key] > filters[name]):
-            return name
-    for name, key in floors.items():
-        if filters.get(name) and (deal.get(key) is None or deal[key] < filters[name]):
-            return name
+    """Check original fares and distances before rounding ratios for display."""
+    price = deal.get("price")
+    if "max_price" in filters and (price is None or price > filters["max_price"]):
+        return "max_price"
+    if "max_price_per_km" in filters:
+        km = deal.get("distance_km")
+        limit = Decimal(str(filters["max_price_per_km"]))
+        if price is None or not km or Decimal(str(price)) > limit * km:
+            return "max_price_per_km"
+    if minimum := filters.get("min_below_typical_pct"):
+        typical = deal.get("typical_range")
+        if not typical or not _meets_drop(price, typical[0], minimum):
+            return "min_below_typical_pct"
+    if minimum := filters.get("min_drop_pct"):
+        if not _meets_drop(price, deal.get("prior_low"), minimum):
+            return "min_drop_pct"
     return None
 
 
@@ -219,15 +240,15 @@ def _prior_lows(report: SearchReport, stored: Sequence[Mapping[str, Any]]) -> li
 
 
 def _deal(
-    row: Mapping[str, Any], candidate: _Candidate, report: SearchReport, low: Optional[float]
+    row: Mapping[str, Any], sources: list[str], report: SearchReport, low: Optional[float]
 ) -> dict[str, Any]:
     """One verified fare, from the search row that returned it."""
     offer, query = row["offers"][0], row["query"]
     insight = row.get("price_insight") or {}
     deal: dict[str, Any] = {
-        "origin": candidate.origin,
-        "destination": candidate.destination,
-        **_place(candidate.destination),
+        "origin": query["origin"],
+        "destination": query["destination"],
+        **_place(query["destination"]),
         "trip": query["trip"],
         "departure_date": query["departure_date"],
         "return_date": query.get("return_date"),
@@ -239,7 +260,9 @@ def _deal(
         "needs_bag_verify": offer["needs_bag_verify"],
         "distance_km": row.get("distance_km"),
         "price_per_km": offer.get("price_per_km"),
-        "typical_range": insight.get("typical_range"),
+        "typical_range": (
+            insight.get("typical_range") if insight.get("currency") == report.currency else None
+        ),
         "below_typical_low_amount": offer.get("below_typical_low_amount"),
         "below_typical_low_pct": offer.get("below_typical_low_pct"),
         "prior_low": low,
@@ -250,7 +273,7 @@ def _deal(
         "observed_at": _iso_z(report.searched_at),
         "evidence_id": (offer.get("evidence") or {}).get("evidence_id"),
         "verified": True,
-        "sources": candidate.sources,
+        "sources": sources,
     }
     return deal
 
@@ -266,7 +289,6 @@ def _unverified(candidate: _Candidate, currency: str) -> dict[str, Any]:
         "return_date": None,
         **candidate.explore_fare,
         "currency": currency,
-        "distance_km": candidate.distance_km,
         "google_flights_url": candidate.explore_url,
         "observed_at": candidate.explored_at,
         "verified": False,
@@ -274,7 +296,9 @@ def _unverified(candidate: _Candidate, currency: str) -> dict[str, Any]:
     }
 
 
-def _from_feeds(run: _Run, urls: Sequence[str], room: int) -> dict[tuple, _Candidate]:
+def _from_feeds(
+    run: _Run, urls: Sequence[str], room: int
+) -> tuple[dict[_Departure, _Candidate], int]:
     """Routes the feeds name from a home airport. A feed that fails is reported, not fatal."""
     pairs: list[list[_Candidate]] = []
     for url in urls:
@@ -298,8 +322,9 @@ def _from_feeds(run: _Run, urls: Sequence[str], room: int) -> dict[tuple, _Candi
             )
     regions = run.filters.get("exclude_regions") or ()
     floor = run.filters.get("min_distance_km") or 0
-    kept: dict[tuple, _Candidate] = {}
-    seen: set[tuple] = set()
+    kept: dict[_Departure, _Candidate] = {}
+    seen: set[_Departure] = set()
+    planned: set[_Departure] = set()
     # One airport pair of every item before a second pair of any item.
     for candidate in (c for wave in zip_longest(*pairs) for c in wave if c is not None):
         if candidate.key in seen:
@@ -309,14 +334,17 @@ def _from_feeds(run: _Run, urls: Sequence[str], room: int) -> dict[tuple, _Candi
             run.filtered("exclude_regions", {"query": candidate.label()})
         elif floor and (candidate.distance_km or 0) < floor:
             run.filtered("min_distance_km", {"query": candidate.label()})
-        elif len(kept) < room:
-            kept[candidate.key] = candidate
         else:
-            run.skipped(candidate, "query_budget")
-    return kept
+            expanded = planned.union(candidate.window(run.days))
+            if len(expanded) > room:
+                run.skipped(candidate, "query_budget")
+                continue
+            planned = expanded
+            kept[candidate.key] = candidate
+    return kept, len(planned)
 
 
-def _from_explore(run: _Run, candidates: dict[tuple, _Candidate], top: int) -> None:
+def _from_explore(run: _Run, candidates: dict[_Departure, _Candidate], top: int) -> None:
     """Add each home's priced Explore shortlist. A block stops the homes not asked yet."""
     for home in run.homes:
         source: dict[str, Any] = {"source": "explore", "origin": home}
@@ -376,49 +404,48 @@ def _from_explore(run: _Run, candidates: dict[tuple, _Candidate], top: int) -> N
 
 
 def _check_live(run: _Run, candidates: Sequence[_Candidate], stored: Sequence[Mapping]) -> None:
-    """Shop every candidate day afresh and keep each route's cheapest fare that qualifies."""
-    trips = [
-        (
-            candidate,
-            calendar_trip(
-                candidate.origin,
-                candidate.destination,
-                candidate.start + timedelta(days=offset),
-                nights=run.nights,
-                max_stops=run.filters["max_stops"],
-            ),
-        )
-        for candidate in candidates
-        for offset in range(run.days)
-    ]
-    if not trips:
+    """Shop departures once in first-requested order, then pick a winner per window."""
+    if not candidates:
         return
+    windows = []
+    requested: dict[_Departure, list[str]] = {}
+    for candidate in candidates:
+        window = candidate.window(run.days)
+        windows.append(window)
+        for day in window:
+            sources = requested.setdefault(day, [])
+            sources.extend(source for source in candidate.sources if source not in sources)
+    trips = [
+        calendar_trip(*day, nights=run.nights, max_stops=run.filters["max_stops"])
+        for day in requested
+    ]
     run.say(f"deals: checking {len(trips)} fares live")
     run.spent += len(trips)
     report = search_flights(
-        [trip for _candidate, trip in trips],
+        trips,
         currency=run.currency,
         progress=run.progress,
         **_VERIFY_OPTIONS,
     )
     run.checked = report.to_dict()
     lows = iter(_prior_lows(report, stored))
-    best: dict[tuple, tuple[_Candidate, dict[str, Any]]] = {}
-    for (candidate, _trip), row in zip(trips, run.checked["queries"], strict=True):
+    eligible: dict[_Departure, dict[str, Any]] = {}
+    for (day, sources), row in zip(requested.items(), run.checked["queries"], strict=True):
         if not row.get("offers"):
             run.rows.append(dict(row))
             if "error" in row and row["error"]["code"] != "no_results":
                 run.errors.append({"query": row["query"], "error": row["error"]})
             continue
-        deal = _deal(row, candidate, report, next(lows))
+        deal = _deal(row, sources, report, next(lows))
         if name := _failed_filter(deal, run.filters):
             run.filtered(name, row)
             continue
         run.rows.append(dict(row))
-        held = best.get(candidate.key)
-        if held is None or deal["price"] < held[1]["price"]:
-            best[candidate.key] = (candidate, deal)
-    run.found += best.values()
+        eligible[day] = deal
+    for window in windows:
+        fares = [eligible[day] for day in window if day in eligible]
+        if fares:
+            run.keep(min(fares, key=lambda deal: deal["price"]))
 
 
 def _validated(
@@ -538,9 +565,9 @@ def search_deals(
                 f"the saved max_price_per_km is in {profile['currency']}, not {currency}; "
                 "pass max_price_per_km for this search"
             )
-    feed_room = (query_budget // 2 if explore else query_budget) // days if urls else 0
+    feed_room = (query_budget // 2 if explore else query_budget) if urls else 0
     per_place = len(airports) * (1 + (days if verify else 0))
-    if explore and query_budget - feed_room * days < per_place:
+    if explore and query_budget - (feed_room // days) * days < per_place:
         raise ValueError(
             f"query_budget {query_budget} cannot cover {len(airports)} airports over {days} days; "
             f"use at least {per_place * (2 if urls else 1)}, or name fewer airports or days"
@@ -558,9 +585,13 @@ def search_deals(
 
     searched_at = datetime.now(timezone.utc)
     run = _Run(airports, homes, currency, first, days, nights, verify, filters, progress)
-    candidates = _from_feeds(run, urls, feed_room)
+    # Reserve one Explore destination per airport even when overlapping feed windows
+    # can use the remainder of an otherwise incomplete window.
     if explore:
-        left = query_budget - len(candidates) * days
+        feed_room = min(feed_room, query_budget - per_place)
+    candidates, planned = _from_feeds(run, urls, feed_room)
+    if explore:
+        left = query_budget - planned
         _from_explore(run, candidates, min(left // per_place, MAX_EXPLORE_TOP))
     to_check = []
     ceilings = {k: v for k, v in filters.items() if k in ("max_price", "max_price_per_km")}
@@ -572,7 +603,7 @@ def search_deals(
             run.filtered(name, {"query": candidate.label()})
         elif explored_only and not verify:
             deal = _unverified(candidate, currency)
-            run.found.append((candidate, deal))
+            run.keep(deal)
             run.rows.append({"query": candidate.label(), "offers": [deal]})
         elif run.blocked:
             run.skipped(candidate, "rate_limited")
@@ -585,10 +616,9 @@ def search_deals(
     fresh: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     alerted: dict[str, dict[str, Any]] = {}
-    for candidate, deal in sorted(run.found, key=lambda pair: _rank(pair[1])):
-        key = _seen_key(run, candidate)
+    for key, deal in sorted(run.found.items(), key=lambda pair: _rank(pair[1])):
         earlier = seen.get(key)
-        if earlier and deal["price"] > earlier["price"] * (1 - REALERT_DROP_PCT / 100):
+        if earlier and not _meets_drop(deal["price"], earlier["price"], REALERT_DROP_PCT):
             before = {"alerted_at": earlier["alerted_at"], "alerted_price": earlier["price"]}
             skipped.append({**deal, **before})
             continue

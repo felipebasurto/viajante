@@ -27,15 +27,16 @@ from viajante.flight_filters import (
     parse_offer_filters,
 )
 from viajante.flight_offers import (
-    FlightSort,
+    FlightSearchSort,
     _rank_offers,
     _recommend,
     _shop_offers,
     compare_nonstop_vs_one_stop,
+    flight_frontier,
     offers_from_cards,
     validate_sort,
 )
-from viajante.flight_packages import _packaged_eligible, package_shop_filters
+from viajante.flight_packages import _package_pools, package_shop_filters
 from viajante.flight_provider import provider_options
 from viajante.flight_routes import (
     _is_route_spec,
@@ -177,10 +178,17 @@ def prepare_flight_search(
     fetch: FetchMode,
     less_emissions: bool,
     hide_separate_tickets: bool,
+    sort: str = "ranked",
 ) -> PreparedFlightSearch:
     """Prepare the same provider request for execution and offline validation."""
     if not queries:
         raise ValueError("at least one query is required")
+    if (filters.requires_round_trip or sort == "stay") and not all(
+        isinstance(q, RoundTrip) for q in queries
+    ):
+        raise ValueError(
+            "outbound_after, return_by, min_stay_hours and sort=stay require a round trip (trip=rt)"
+        )
     for trip in queries:
         origin = getattr(trip, "origin", None)
         destination = getattr(trip, "destination", None)
@@ -267,11 +275,12 @@ def _run_search(
     locale: str = "en",
     currency: str,
     fetch_backend: Optional[FetchBackend] = None,
-    sort: FlightSort = "ranked",
+    sort: FlightSearchSort = "ranked",
     inter_query_delay: Callable[[random.Random], float] = inter_query_delay_seconds,
     filters: OfferFilters = NO_OFFER_FILTERS,
     retry_backoff: Callable[[int, random.Random], float] = retry_backoff_seconds,
     include_price_history: bool = False,
+    pareto: bool = False,
     nearby_rows: Optional[_NearbyRows] = None,
     progress_offset: int = 0,
     progress_total: Optional[int] = None,
@@ -287,8 +296,12 @@ def _run_search(
         packaged = len(trip.legs) > 1
         shop_filters = package_shop_filters(filters, packaged)
         pool, eligible = _shop_offers(cards, trip, shop_filters, baggage_buffer=baggage_buffer)
+        comparison_pool = eligible
         if packaged:
-            pool = eligible = _packaged_eligible(eligible, trip, filters, top=top, sort=sort)
+            eligible, comparison_pool = _package_pools(
+                eligible, trip, filters, top=top, sort=sort, pareto=pareto
+            )
+            pool = eligible
         ranked = _rank_offers(eligible, top=top, sort=sort)
         recommendation = _recommend(trip, pool, filters, currency=currency, packaged=packaged)
         metadata_for = getattr(source, "metadata_for", None)
@@ -331,6 +344,15 @@ def _run_search(
             eligible_count=len(eligible),
             offers=ranked,
             stops_compare=compare_nonstop_vs_one_stop(eligible),
+            pareto=flight_frontier(
+                comparison_pool,
+                currency=currency,
+                journeys=len(trip.legs),
+                top=top,
+                by_stay=sort == "stay",
+            )
+            if pareto
+            else None,
             recommendation=recommendation,
             page_errors=page_errors,
             scope_bound=scope_bound,
@@ -482,7 +504,7 @@ def get_flights(
     top: int = DEFAULT_TOP,
     baggage_buffer: Optional[int] = None,
     progress: Optional[Callable[[str], None]] = None,
-    sort: FlightSort = "ranked",
+    sort: FlightSearchSort = "ranked",
     fetch: FetchMode = "auto",
     max_layover_hours: Optional[float] = None,
     min_layover_hours: Optional[float] = None,
@@ -496,6 +518,9 @@ def get_flights(
     depart_after: Optional[int] = None,
     depart_before: Optional[int] = None,
     arrive_after: Optional[int] = None,
+    outbound_after: Optional[int] = None,
+    return_by: Optional[str] = None,
+    min_stay_hours: Optional[float] = None,
     less_emissions: bool = False,
     hide_separate_tickets: bool = False,
     exclude_basic_economy: bool = False,
@@ -512,6 +537,7 @@ def get_flights(
     deadline_seconds: Optional[float] = None,
     nearby_days: int = 0,
     include_price_history: bool = False,
+    pareto: bool = False,
     query_budget: Optional[int] = None,
     adaptive_days: int = 0,
 ) -> SearchReport:
@@ -538,6 +564,9 @@ def get_flights(
         "depart_after": depart_after,
         "depart_before": depart_before,
         "arrive_after": arrive_after,
+        "outbound_after": outbound_after,
+        "return_by": return_by,
+        "min_stay_hours": min_stay_hours,
         "less_emissions": less_emissions,
         "hide_separate_tickets": hide_separate_tickets,
         "exclude_basic_economy": exclude_basic_economy,
@@ -554,6 +583,7 @@ def get_flights(
         "deadline_seconds": deadline_seconds,
         "nearby_days": nearby_days,
         "include_price_history": include_price_history,
+        "pareto": pareto,
         "query_budget": query_budget,
         "adaptive_days": adaptive_days,
     }
@@ -614,6 +644,7 @@ def validate_flight_search_args(
     top: int,
     sort: str,
     fetch: str,
+    pareto: bool = False,
     max_layover_hours: Optional[float] = None,
     min_layover_hours: Optional[float] = None,
     max_duration_hours: Optional[float] = None,
@@ -622,6 +653,9 @@ def validate_flight_search_args(
     depart_after: Optional[int] = None,
     depart_before: Optional[int] = None,
     arrive_after: Optional[int] = None,
+    outbound_after: Optional[int] = None,
+    return_by: Optional[str] = None,
+    min_stay_hours: Optional[float] = None,
     exclude_basic_economy: bool = False,
     via: Optional[Sequence[str]] = None,
     exclude_via: Optional[Sequence[str]] = None,
@@ -635,6 +669,8 @@ def validate_flight_search_args(
 
     Shared by `search_flights`, the MCP tool and saved watches so they reject the same input.
     """
+    if type(pareto) is not bool:
+        raise ValueError("pareto must be a boolean")
     if top <= 0:
         raise ValueError("top must be positive")
     if exclude_basic_economy:
@@ -648,6 +684,9 @@ def validate_flight_search_args(
         depart_after=depart_after,
         depart_before=depart_before,
         arrive_after=arrive_after,
+        outbound_after=outbound_after,
+        return_by=return_by,
+        min_stay_hours=min_stay_hours,
         via=via,
         exclude_via=exclude_via,
         no_overnight=no_overnight,
@@ -655,7 +694,8 @@ def validate_flight_search_args(
     )
     parsed_exclude = parse_code_list(exclude_airports, role="exclude-airports")
     parsed_include = parse_code_list(include_airports, role="include-airports")
-    validate_sort(sort)
+    if sort != "stay":
+        validate_sort(sort)
     if fetch not in ("auto", "sweep", "detail"):
         raise ValueError("fetch must be 'auto', 'sweep', or 'detail'")
     validate_nearby_days(nearby_days)
@@ -740,7 +780,7 @@ def search_flights(
     top: int = DEFAULT_TOP,
     baggage_buffer: Optional[int] = None,
     progress: Optional[Callable[[str], None]] = None,
-    sort: FlightSort = "ranked",
+    sort: FlightSearchSort = "ranked",
     fetch: FetchMode = "auto",
     max_layover_hours: Optional[float] = None,
     min_layover_hours: Optional[float] = None,
@@ -754,6 +794,9 @@ def search_flights(
     depart_after: Optional[int] = None,
     depart_before: Optional[int] = None,
     arrive_after: Optional[int] = None,
+    outbound_after: Optional[int] = None,
+    return_by: Optional[str] = None,
+    min_stay_hours: Optional[float] = None,
     less_emissions: bool = False,
     hide_separate_tickets: bool = False,
     exclude_basic_economy: bool = False,
@@ -770,6 +813,7 @@ def search_flights(
     deadline_seconds: Optional[float] = None,
     nearby_days: int = 0,
     include_price_history: bool = False,
+    pareto: bool = False,
     query_budget: Optional[int] = None,
     adaptive_days: int = 0,
 ) -> SearchReport:
@@ -778,6 +822,7 @@ def search_flights(
     filters, parsed_exclude_airports, parsed_include_airports = validate_flight_search_args(
         top=top,
         sort=sort,
+        pareto=pareto,
         fetch=fetch,
         max_layover_hours=max_layover_hours,
         min_layover_hours=min_layover_hours,
@@ -787,6 +832,9 @@ def search_flights(
         depart_after=depart_after,
         depart_before=depart_before,
         arrive_after=arrive_after,
+        outbound_after=outbound_after,
+        return_by=return_by,
+        min_stay_hours=min_stay_hours,
         exclude_basic_economy=exclude_basic_economy,
         via=via,
         exclude_via=exclude_via,
@@ -799,6 +847,7 @@ def search_flights(
     original = tuple(queries)
     prepared = prepare_flight_search(
         original,
+        sort=sort,
         filters=filters,
         exclude_airports=parsed_exclude_airports,
         include_airports=parsed_include_airports,
@@ -870,6 +919,7 @@ def search_flights(
                 filters=filters,
                 retry_backoff=retry_backoff,
                 include_price_history=include_price_history,
+                pareto=pareto,
                 nearby_rows=nearby_rows,
             )
             if query_budget is not None:

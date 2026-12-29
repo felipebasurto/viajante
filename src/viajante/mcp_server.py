@@ -34,6 +34,7 @@ from typing import (
     get_type_hints,
 )
 
+from viajante.compact import CompactResult
 from viajante.control import SearchControl, active
 from viajante.envelope import (
     COMPLETENESS,
@@ -55,6 +56,8 @@ from viajante.mcp_guide import GUIDE, INSTRUCTIONS
 from viajante.mcp_handlers import (
     combine_flights_tool,
     compare_awards_tool,
+    find_meetup_tool,
+    get_flight_details_tool,
     get_hotel_details_tool,
     lookup_airports_tool,
     lookup_transfers_tool,
@@ -68,6 +71,7 @@ from viajante.mcp_handlers import (
     search_hidden_city_tool,
     search_hotel_rooms_tool,
     search_hotels_tool,
+    search_matrix_tool,
     search_split_tickets_tool,
     search_trip_tool,
     split_stay_costs_tool,
@@ -118,7 +122,7 @@ search_hotels, search_hotel_rooms, search_trip, search_split_tickets, lookup_air
 search_hidden_city, compare_awards, lookup_transfers, validate_itinerary, recheck_offer,
 plan_stay_blocks, split_stay_costs, verify_answer, price_history, watch_price,
 get_runtime_info, combine_flights, get_travel_memory, search_deals, manage_profile,
-get_guide.
+search_matrix, get_flight_details, find_meetup, get_guide.
 
 Server instructions (the full guide is the viajante://guide resource):
 
@@ -535,10 +539,14 @@ def build_server():
     def _compact_result(data: dict):
         # The SDK still validates structuredContent against the declared
         # output model. Skip its pretty-print/parse/compact round trip.
-        return CallToolResult(
-            content=[TextContent(type="text", text=to_json(data).decode())],
-            structured_content=data,
-        )
+        block = TextContent(type="text", text=to_json(data).decode())
+        if isinstance(data, CompactResult) and data.hotel_media:
+            return CallToolResult(
+                content=[block],
+                structured_content=data,
+                _meta={"viajante/hotelMedia": data.hotel_media},
+            )
+        return CallToolResult(content=[block], structured_content=data)
 
     class ViajanteServer(MCPServer):
         async def list_tools(self):
@@ -645,6 +653,14 @@ def build_server():
         "room_rates": _ROOM_RATES,
         "balances": Optional[list],
         "incremental": StrictBool,
+        "compact": StrictBool,
+        "radius_km": Optional[StrictFloat],
+        "scheduled_only": StrictBool,
+        "min_shared_hours": Optional[StrictFloat],
+        "max_arrival_gap_minutes": StrictInt,
+        "access_minutes": Optional[StrictInt],
+        "egress_minutes": Optional[StrictInt],
+        "min_stay_hours": Optional[StrictFloat],
         "query_budget": Optional[StrictInt],
         "adaptive_days": StrictInt,
         "remember_hours": Optional[StrictInt],
@@ -688,12 +704,23 @@ def build_server():
                 # The handler owns the parameters (names, defaults, requiredness, types);
                 # the stub adds usage details after the primary task from the catalogue.
                 hints = get_type_hints(handler)
+                wire = overrides
+                if handler is search_matrix_tool:
+                    wire = dict(
+                        overrides,
+                        nights=Optional[list[StrictInt]],
+                        depart_weekdays=Optional[list[StrictInt]],
+                        return_weekdays=Optional[list[StrictInt]],
+                        query_budget=StrictInt,
+                        top=StrictInt,
+                        max_stops=StrictInt,
+                        adults=StrictInt,
+                        price_cap=Optional[StrictInt],
+                    )
                 client = inspect.Signature(
                     [
                         p.replace(
-                            annotation=overrides[p.name]
-                            if p.name in overrides
-                            else _wire_type(hints[p.name])
+                            annotation=wire[p.name] if p.name in wire else _wire_type(hints[p.name])
                         )
                         for p in inspect.signature(handler).parameters.values()
                     ],
@@ -712,7 +739,7 @@ def build_server():
                         result = await run_lookup_tool(handler, **kwargs)
                     if not envelope:
                         return result
-                    return _compact_result(dict(result))
+                    return _compact_result(result if isinstance(result, dict) else dict(result))
 
                 fn.__name__ = stub.__name__
                 fn.__signature__ = client
@@ -759,11 +786,10 @@ def build_server():
 
     @tool("Search flights", search_flights_tool, network=True, ui_resource=APP_URI)
     def search_flights():
-        """Use trip=rt for a packaged return. Without it, OUT:BACK means two one-ways.
-        nearby_days adds a calendar while keeping the requested day's offers. For flexible
-        dates with offers use search_flex. query_budget samples public one-ways only. Check
-        coverage.scope.unsearched_queries and recommendation.relaxed_requirements.
-        Use incremental=true for result_id. Use offer.evidence.evidence_id for one offer."""
+        """OUT:BACK gives two one-ways unless trip=rt. nearby_days adds a calendar.
+        For flexible dates use search_flex. query_budget samples public one-ways only.
+        Check coverage.scope.unsearched_queries and recommendation.relaxed_requirements.
+        incremental=true adds result_id. Select by offer.evidence.evidence_id."""
 
     @tool(
         "Hotel finalist details",
@@ -775,6 +801,18 @@ def build_server():
         """Use offer.selection_id from search_hotels. Default reads the saved quote locally.
         room_rates=true adds a separate Skiplagged USD quote and checks property, dates and
         occupancy. Missing echoes stay unknown. Without selection_id use search_hotel_rooms."""
+
+    @tool(
+        "Plan or search a flight matrix",
+        search_matrix_tool,
+        network=True,
+        search=lambda args: bool(args["query_budget"]),
+    )
+    def search_matrix():
+        """Default query_budget=0 plans offline. Use named airports, up to 31 departure
+        dates and optional round-trip nights. A positive budget shops at most 31 trips,
+        each potentially multiple requests. Continue with the same inputs and next_cursor
+        as cursor. Deltas are per page. incremental=true enables find_meetup. Stop on blocks."""
 
     @tool("Cheapest-dates calendar", search_dates_tool, network=True)
     def search_dates():
@@ -826,7 +864,9 @@ def build_server():
     @tool("Look up airports", lookup_airports_tool, network=False, envelope=False)
     def lookup_airports():
         """Offline. query accepts a city, metro or airport (JFK, LHR, NRT, GRU, SIN).
-        Returns a bare list. Ask when multiple airports fit."""
+        With radius_km use one airport or LAT,LON. scheduled_only uses a dated
+        snapshot of scheduled service, never route availability. Returns a bare list.
+        Ask when multiple airports fit."""
 
     @tool("Search hidden-city fares", search_hidden_city_tool, network=True)
     def search_hidden_city():
@@ -850,6 +890,18 @@ def build_server():
         """Use search_flights with incremental=true, then pass 2–6 result_id references in order.
         Same airport, party and currency required. Times are checked in UTC. For new quotes
         use search_split_tickets. Validate selected parts by evidence_id."""
+
+    @tool("Find a meeting airport", find_meetup_tool, network=False)
+    def find_meetup():
+        """Use search_flights or search_matrix pages with incremental=true for 2–6
+        origins in one currency. Pass their result IDs. One group per origin. Matches use the
+        same arrival airport and UTC arrival gap. min_shared_hours requires round trips."""
+
+    @tool("Inspect a flight offer", get_flight_details_tool, network=False)
+    def get_flight_details():
+        """Pass offer.evidence.evidence_id even from compact results. UTC timeline uses
+        dated segments. Optional ground times are user estimates. Use recheck_offer for a
+        live price."""
 
     @tool("Validate itinerary", validate_itinerary_tool, network=False)
     def validate_itinerary():
@@ -876,7 +928,9 @@ def build_server():
     @tool("Verify draft answer", verify_answer_tool, network=False)
     def verify_answer():
         """Local. Before replying, pass the draft text. Remove unsupported prices,
-        currencies, dates, IATA codes and links. Use validate_itinerary for route feasibility."""
+        currencies, dates, IATA codes and links. Bind evidence_id to one flight for exact prices,
+        routes, clocks and flight numbers. Inspect checked_kinds. Use validate_itinerary
+        for feasibility."""
 
     @tool("Price history", price_history_tool, network=False)
     def price_history():

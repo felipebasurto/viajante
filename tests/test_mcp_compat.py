@@ -103,6 +103,7 @@ NETWORK_TOOLS = {
     "search_hidden_city",
     "recheck_offer",
     "get_hotel_details",
+    "search_matrix",
     "watch_price",
 }
 # Tools that write to the local state directory: neither read-only nor idempotent.
@@ -110,6 +111,8 @@ WRITING_TOOLS = {"watch_price", "search_deals", "manage_profile"}
 LOCAL_TOOLS = {
     "get_runtime_info",
     "combine_flights",
+    "find_meetup",
+    "get_flight_details",
     "get_travel_memory",
     "manage_profile",
     "lookup_airports",
@@ -206,10 +209,11 @@ class ToolMetadataTests(_StateDir):
                 self.assertTrue((tool.description or "").strip())
 
     def test_the_wheel_smoke_job_reads_sdk2_names(self) -> None:
-        # The dist job's inline client runs only in CI, against a built wheel, where SDK 1
-        # spellings raise AttributeError. Pin the names in the workflow text.
+        # The wheel, container and minimum SDK jobs must exercise the same client.
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/test.yml").read_text(encoding="utf-8")
+        self.assertIn("/tmp/viajante-wheel/bin/python scripts/mcp-smoke.py", workflow)
+        smoke = (root / "scripts/mcp-smoke.py").read_text(encoding="utf-8")
         sdk1_names = (
             "readOnlyHint",
             "idempotentHint",
@@ -220,6 +224,7 @@ class ToolMetadataTests(_StateDir):
         )
         for name in sdk1_names:
             self.assertNotIn(name, workflow)
+            self.assertNotIn(name, smoke)
 
     def test_open_world_hint_matches_the_tools_that_reach_a_provider(self) -> None:
         for name, tool in self.tools.items():
@@ -255,7 +260,7 @@ class ToolMetadataTests(_StateDir):
         # Reading a quote and listing watches both stay off the search worker.
         self.assertEqual(
             {n for n, kind in used if kind == "search"},
-            NETWORK_TOOLS - {"get_hotel_details", "watch_price"},
+            NETWORK_TOOLS - {"get_hotel_details", "watch_price", "search_matrix"},
         )
 
         async def rates(session):
@@ -266,7 +271,17 @@ class ToolMetadataTests(_StateDir):
                 await session.call_tool(
                     "get_hotel_details", {"selection_id": "x", "room_rates": True}
                 )
-                self.assertEqual(search.await_count, 1)
+                await session.call_tool(
+                    "search_matrix",
+                    {
+                        "origins": ["MAD"],
+                        "destinations": ["LHR"],
+                        "start": FUTURE,
+                        "end": FUTURE,
+                        "query_budget": 1,
+                    },
+                )
+                self.assertEqual(search.await_count, 2)
                 self.assertEqual(look.await_count, 0)
 
         _session_call(self.server, rates)
@@ -279,6 +294,8 @@ class ToolMetadataTests(_StateDir):
             "get_runtime_info": {},
             "get_guide": {},
             "price_history": {"route": "JFK-LHR"},
+            "find_meetup": {"result_ids": ["expired"], "max_arrival_gap_minutes": 60},
+            "get_flight_details": {"evidence_id": "expired"},
             "combine_flights": {"legs": [{"result_id": "expired"}] * 2},
             "get_travel_memory": {},
             "manage_profile": {},
@@ -319,9 +336,10 @@ class ToolMetadataTests(_StateDir):
             results = _session_call(self.server, calls)
         for name, result in results.items():
             with self.subTest(tool=name):
-                if name == "combine_flights":
+                if name in {"combine_flights", "find_meetup", "get_flight_details"}:
                     self.assertTrue(result.is_error)
-                    self.assertIn("result_id", _error_body(result)["message"])
+                    key = "evidence_id" if name == "get_flight_details" else "result_id"
+                    self.assertIn(key, _error_body(result)["message"])
                 else:
                     self.assertFalse(result.is_error, _text(result))
 
@@ -719,6 +737,7 @@ class GuideTests(_StateDir):
 
     def test_guide_names_which_tools_accept_deadline_seconds(self) -> None:
         handlers = (
+            ("search_matrix", mcp_handlers.search_matrix_tool),
             ("search_flights", mcp_handlers.search_flights_tool),
             ("search_dates", mcp_handlers.search_dates_tool),
             ("search_flex", mcp_handlers.search_flex_tool),
@@ -741,6 +760,7 @@ class GuideTests(_StateDir):
         self.assertEqual(
             takes,
             [
+                "search_matrix",
                 "search_flights",
                 "search_dates",
                 "search_flex",

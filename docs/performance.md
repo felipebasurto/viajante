@@ -1,5 +1,36 @@
 # MCP workload measurements
 
+## Local footprint and startup, 2026-12-29
+
+These are two local snapshots of 1.9.0, immediately before and after the
+cleanup, on an arm64 Mac with Python 3.13.7 and the same dependency lock.
+The installed package size counts the files under `viajante/` in a clean
+wheel. It excludes dependencies, distribution metadata and bytecode caches.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Downloadable wheel, bytes | 610,139 | 593,981 |
+| Installed package, bytes | 1,924,863 | 1,666,060 |
+| Python lines including generated geography | 39,511 | 39,091 |
+| Python lines excluding generated geography | 38,571 | 38,155 |
+| Matrix preview, 18,600 cells, ms | 0.143 | 0.104 |
+| Matrix preview, 1,860,000 cells, ms | 3.159 | 0.326 |
+| Peak Python allocation for the larger preview, bytes | 1,331,102 | 58,030 |
+
+Run `uv run --locked python scripts/bench_matrix.py --repeat 151` in each
+snapshot. The times average two warm medians per build in A B B A order.
+The allocation trace is separate. The plan IDs, five preview indices,
+zero provider calls and simulated 54-cell replay matched. The route index
+stores the excluded origins and per-destination offsets. It builds trip
+objects only for the page being priced.
+
+Fresh processes alternated between snapshots using the same interpreter,
+one warm-up and nine timed runs per command. The median wall time for
+`python -m viajante --version` fell from 126 to 56 ms. For
+`python -m viajante airports EAS --radius-km 125 --scheduled-only` it fell
+from 472 to 205 ms. Machine load varied substantially. These timings include
+startup and exclude network traffic. Neither measures provider latency.
+
 ## Reproduce the comparison
 
 Use the same interpreter, workload script, fixtures and installed dependencies

@@ -14,6 +14,7 @@ from viajante.adaptive import budget_candidates
 from viajante.airports import lookup_airports, metro_members, parse_exclude_regions
 from viajante.carriers import parse_airline_codes, parse_alliances
 from viajante.combinations import combine
+from viajante.compact import compact_result
 from viajante.control import (
     SearchControl,
     active,
@@ -51,6 +52,7 @@ from viajante.explore import (
     search_explore,
     validate_explore_window,
 )
+from viajante.flight_details import get_flight_details
 from viajante.flight_filters import (
     parse_depart_window,
     parse_named_clock,
@@ -58,8 +60,9 @@ from viajante.flight_filters import (
     parse_overnight_airports,
     parse_via_airports,
 )
-from viajante.flight_offers import FlightSort
+from viajante.flight_offers import FlightSearchSort, FlightSort
 from viajante.flight_routes import (
+    FlightPlan,
     _overlay_carrier_filters,
     as_trips,
     expand_nearby_trips,
@@ -83,8 +86,10 @@ from viajante.hotels import (
     validate_near,
 )
 from viajante.incremental import incremental_result
+from viajante.matrix import search_matrix
 from viajante.mcp_errors import SEARCH_IN_PROGRESS_MESSAGE, SearchInProgress
-from viajante.models import FlightCabin, HotelQuery
+from viajante.meetup import find_meetup
+from viajante.models import FlightCabin, HotelQuery, Trip
 from viajante.points import (
     award_offer_from_mapping,
     compare_award,
@@ -107,7 +112,7 @@ from viajante.split import (
 from viajante.split_filters import SplitFilters
 from viajante.stays import plan_stay_blocks, split_stay_costs
 from viajante.storage import UnreadableStateError, reports_payload
-from viajante.trip import search_trip, stay_window_from_trips
+from viajante.trip import search_trip, stay_window_from_trips, trip_date_span
 from viajante.validate import validate_itinerary
 
 _SEARCH_LOCK = threading.Lock()
@@ -118,39 +123,48 @@ _CACHE: dict[tuple[str, str], tuple[float, Snapshot]] = {}
 _PENDING: ContextVar[Optional[list[Snapshot]]] = ContextVar("pending_snapshot", default=None)
 
 
-_SPLIT_NOT_OFFER_KEYS = frozenset({"via", "exclude_airports", "include_airports"})
+def _carrier_filters(
+    airlines: Optional[str],
+    exclude_airlines: Optional[str],
+    alliance: Optional[str],
+    exclude_alliance: Optional[str],
+) -> dict[str, Optional[tuple[str, ...]]]:
+    return {
+        "airlines": parse_airline_codes(airlines),
+        "exclude_airlines": parse_airline_codes(exclude_airlines),
+        "alliances": parse_alliances(alliance),
+        "exclude_alliances": parse_alliances(exclude_alliance),
+    }
 
 
-def _shop_filters(
-    *,
-    depart_window: Optional[str] = None,
-    arrive_before: Optional[str] = None,
-    depart_after: Optional[str] = None,
-    max_duration: Optional[float] = None,
-    min_layover: Optional[float] = None,
-    max_layover: Optional[float] = None,
-    via: Optional[str] = None,
-    exclude_via: Optional[str] = None,
-    no_overnight: Optional[str] = None,
-    require_overnight: Optional[str] = None,
-    exclude_airports: Optional[str] = None,
-    include_airports: Optional[str] = None,
+def _connection_filters(
+    via: Optional[str],
+    exclude_via: Optional[str],
+    no_overnight: Optional[str],
+    require_overnight: Optional[str],
+) -> dict[str, Optional[tuple[str, ...]]]:
+    return {
+        "via": parse_via_airports(via),
+        "exclude_via": parse_via_airports(exclude_via, role="exclude-via"),
+        "no_overnight": parse_overnight_airports(no_overnight, role="no-overnight"),
+        "require_overnight": parse_overnight_airports(require_overnight, role="require-overnight"),
+    }
+
+
+def _time_filters(
+    depart_window: Optional[str], arrive_before: Optional[str], depart_after: Optional[str]
 ) -> dict[str, Any]:
-    """Parse the raw shop filter strings the flight-shaped tools share, under one set of names."""
-    return dict(
-        depart_window=parse_depart_window(depart_window),
-        arrive_before=parse_named_clock(arrive_before, role="arrive-before"),
-        depart_after=parse_named_clock(depart_after, role="depart-after"),
-        max_duration_hours=max_duration,
-        min_layover_hours=min_layover,
-        max_layover_hours=max_layover,
-        via=parse_via_airports(via),
-        exclude_via=parse_via_airports(exclude_via, role="exclude-via"),
-        no_overnight=parse_overnight_airports(no_overnight, role="no-overnight"),
-        require_overnight=parse_overnight_airports(require_overnight, role="require-overnight"),
-        exclude_airports=parse_via_airports(exclude_airports, role="exclude-airports"),
-        include_airports=parse_via_airports(include_airports, role="include-airports"),
-    )
+    return {
+        "depart_window": parse_depart_window(depart_window),
+        "arrive_before": parse_named_clock(arrive_before, role="arrive-before"),
+        "depart_after": parse_named_clock(depart_after, role="depart-after"),
+    }
+
+
+def _flight_trips(plan: FlightPlan, *, nearby: bool = False) -> tuple[Trip, ...]:
+    trips = expand_nearby_trips(as_trips(plan), nearby=nearby)
+    _reject_past([trip_date_span(trip)[0] for trip in trips])
+    return trips
 
 
 def _reject_past(dates: Sequence[date], *, label: str = "departure") -> None:
@@ -177,13 +191,21 @@ def _prepared_search(prepare):
     return run
 
 
-def _with_search_lock(fn):
-    if not _SEARCH_LOCK.acquire(blocking=False):
-        raise SearchInProgress(SEARCH_IN_PROGRESS_MESSAGE)
-    try:
-        return fn()
-    finally:
+class _SearchGuard:
+    def __enter__(self) -> None:
+        if not _SEARCH_LOCK.acquire(blocking=False):
+            raise SearchInProgress(SEARCH_IN_PROGRESS_MESSAGE)
+
+    def __exit__(self, *_exc: object) -> None:
         _SEARCH_LOCK.release()
+
+
+_search_guard = _SearchGuard()
+
+
+def _with_search_lock(fn):
+    with _search_guard:
+        return fn()
 
 
 def _owned(payload: dict, report=None) -> dict:
@@ -208,7 +230,11 @@ def _cached(fn):
     def wrapper(*args, **kwargs):
         validate_deadline_seconds(kwargs.get("deadline_seconds"))
         incremental = since = None
-        if fn.__name__ in ("search_flights_tool", "search_hotels_tool"):
+        compact = False
+        if fn.__name__ in ("search_flights_tool", "search_hotels_tool", "_matrix_page"):
+            compact = kwargs.pop("compact", False)
+            if type(compact) is not bool:
+                raise ValueError("compact must be a boolean")
             incremental = kwargs.pop("incremental", False)
             since = kwargs.pop("since_result", None)
             if type(incremental) is not bool:
@@ -222,7 +248,7 @@ def _cached(fn):
         if incremental or since is not None:
             digest = hashlib.sha256(key[1].encode()).digest()
             if since is not None:
-                previous = search_snapshot(since, fn.__name__, digest)
+                previous = search_snapshot(since, fn.__name__, digest, compact=compact)
         now = time.monotonic()
         with _CACHE_LOCK:
             hit = _CACHE.get(key)
@@ -230,7 +256,10 @@ def _cached(fn):
             check_cancelled()
             if digest is not None and hit[1].get("status") == "ok":
                 hit[1].search_key = (fn.__name__, digest)
-                result = incremental_result(hit[1], previous, cached=True)
+                result = incremental_result(hit[1], previous, cached=True, compact=compact)
+            elif compact:
+                result = compact_result(hit[1])
+                result["cached"] = True
             else:
                 result = hit[1].replay()
             record_snapshot(hit[1], cancelled=check_cancelled)
@@ -241,10 +270,16 @@ def _cached(fn):
         try:
             with active(control):
                 result = fn(*args, **kwargs)
-                cacheable = not control.cut and not failure_codes(result)
+                cacheable = (
+                    not control.cut and result.get("mode") != "plan" and not failure_codes(result)
+                )
                 if digest is not None and cacheable and pending and result.get("status") == "ok":
                     pending[-1].search_key = (fn.__name__, digest)
-                    result = incremental_result(pending[-1], previous, cached=False, fresh=result)
+                    result = incremental_result(
+                        pending[-1], previous, cached=False, fresh=result, compact=compact
+                    )
+                elif compact:
+                    result = compact_result(result)
                 check_cancelled()
                 for entry in pending:
                     record_snapshot(entry, cancelled=check_cancelled)
@@ -263,8 +298,73 @@ def _cached(fn):
     return wrapper
 
 
-def lookup_airports_tool(query: str, *, limit: int = 20) -> list[Mapping[str, str]]:
-    return [row.to_dict() for row in lookup_airports(query, limit=limit)]
+def lookup_airports_tool(
+    query: str, *, limit: int = 20, radius_km: Optional[float] = None, scheduled_only: bool = False
+) -> list[Mapping[str, object]]:
+    rows = lookup_airports(query, limit=limit, radius_km=radius_km, scheduled_only=scheduled_only)
+    return [row.to_dict() for row in rows]
+
+
+@_cached
+def _matrix_page(**params: Any) -> dict:
+    with _search_guard:
+        result = search_matrix(**params)
+        return _owned(result) if result["mode"] == "page" else result
+
+
+def search_matrix_tool(
+    origins: Sequence[str],
+    destinations: Sequence[str],
+    start: str,
+    end: str,
+    *,
+    nights: Optional[Sequence[int]] = None,
+    depart_weekdays: Optional[Sequence[int]] = None,
+    return_weekdays: Optional[Sequence[int]] = None,
+    currency: Optional[str] = None,
+    country: Optional[str] = None,
+    max_stops: int = 1,
+    adults: int = 1,
+    cabin: FlightCabin = "economy",
+    price_cap: Optional[int] = None,
+    top: int = 1,
+    query_budget: int = 0,
+    cursor: Optional[str] = None,
+    deadline_seconds: Optional[float] = None,
+    proxy: Optional[str] = None,
+    compact: bool = True,
+    incremental: bool = False,
+    since_result: Optional[str] = None,
+) -> Mapping[str, object]:
+    if type(compact) is not bool:
+        raise ValueError("compact must be a boolean")
+    params: dict[str, Any] = dict(
+        origins=origins,
+        destinations=destinations,
+        start=start,
+        end=end,
+        nights=nights,
+        depart_weekdays=depart_weekdays,
+        return_weekdays=return_weekdays,
+        currency=currency,
+        country=country,
+        max_stops=max_stops,
+        adults=adults,
+        cabin=cabin,
+        price_cap=price_cap,
+        top=top,
+        query_budget=query_budget,
+        cursor=cursor,
+        deadline_seconds=deadline_seconds,
+        proxy=proxy,
+    )
+    if query_budget == 0:
+        if incremental or since_result is not None:
+            raise ValueError("incremental and since_result require a positive query_budget")
+        return search_matrix(**params)
+    return _matrix_page(
+        **params, compact=compact, incremental=incremental, since_result=since_result
+    )
 
 
 @_cached
@@ -287,6 +387,9 @@ def search_flights_tool(
     depart_after: Optional[str] = None,
     depart_before: Optional[str] = None,
     arrive_after: Optional[str] = None,
+    outbound_after: Optional[str] = None,
+    return_by: Optional[str] = None,
+    min_stay_hours: Optional[float] = None,
     less_emissions: bool = False,
     hide_separate_tickets: bool = False,
     exclude_basic_economy: bool = False,
@@ -300,7 +403,7 @@ def search_flights_tool(
     exclude_airports: Optional[str] = None,
     include_airports: Optional[str] = None,
     baggage_buffer: Optional[int] = None,
-    sort: FlightSort = "ranked",
+    sort: FlightSearchSort = "ranked",
     bags: Optional[int] = None,
     carry_on: Optional[int] = None,
     price_cap: Optional[int] = None,
@@ -314,8 +417,10 @@ def search_flights_tool(
     proxy: Optional[str] = None,
     deadline_seconds: Optional[float] = None,
     include_price_history: bool = False,
+    pareto: bool = False,
     query_budget: Optional[int] = None,
     adaptive_days: int = 0,
+    compact: bool = False,
     incremental: bool = False,
     since_result: Optional[str] = None,
 ) -> Mapping[str, object]:
@@ -332,35 +437,28 @@ def search_flights_tool(
         carry_on=carry_on,
         price_cap=price_cap,
     )
-    trips = expand_nearby_trips(as_trips(plan), nearby=nearby)
-    _reject_past([leg.departure_date for item in trips for leg in item.legs])
+    trips = _flight_trips(plan, nearby=nearby)
     currency = resolve_trips_currency(currency, trips)
     baggage_buffer = resolve_baggage_buffer(baggage_buffer, currency)
-    carriers = dict(
-        airlines=parse_airline_codes(airlines),
-        exclude_airlines=parse_airline_codes(exclude_airlines),
-        alliances=parse_alliances(alliance),
-        exclude_alliances=parse_alliances(exclude_alliance),
+    carriers = _carrier_filters(airlines, exclude_airlines, alliance, exclude_alliance)
+    search = dict(
+        **_time_filters(depart_window, arrive_before, depart_after),
+        max_duration_hours=max_duration,
+        min_layover_hours=min_layover,
+        max_layover_hours=max_layover,
+        **_connection_filters(via, exclude_via, no_overnight, require_overnight),
+        exclude_airports=parse_via_airports(exclude_airports, role="exclude-airports"),
+        include_airports=parse_via_airports(include_airports, role="include-airports"),
+        depart_before=parse_named_clock(depart_before, role="depart-before"),
+        arrive_after=parse_named_clock(arrive_after, role="arrive-after"),
+        outbound_after=parse_named_clock(outbound_after, role="outbound-after"),
+        return_by=return_by,
+        min_stay_hours=min_stay_hours,
     )
-    search = _shop_filters(
-        depart_window=depart_window,
-        arrive_before=arrive_before,
-        depart_after=depart_after,
-        max_duration=max_duration,
-        min_layover=min_layover,
-        max_layover=max_layover,
-        via=via,
-        exclude_via=exclude_via,
-        no_overnight=no_overnight,
-        require_overnight=require_overnight,
-        exclude_airports=exclude_airports,
-        include_airports=include_airports,
-    )
-    search["depart_before"] = parse_named_clock(depart_before, role="depart-before")
-    search["arrive_after"] = parse_named_clock(arrive_after, role="arrive-after")
     filters, excluded, included = validate_flight_search_args(
         top=top,
         sort=sort,
+        pareto=pareto,
         fetch=fetch,
         exclude_basic_economy=exclude_basic_economy,
         nearby_days=nearby_days,
@@ -368,6 +466,7 @@ def search_flights_tool(
     )
     prepared = prepare_flight_search(
         trips,
+        sort=sort,
         filters=filters,
         exclude_airports=excluded,
         include_airports=included,
@@ -396,6 +495,7 @@ def search_flights_tool(
             proxy=proxy,
             deadline_seconds=deadline_seconds,
             include_price_history=include_price_history,
+            pareto=pareto,
             query_budget=query_budget,
             adaptive_days=adaptive_days,
             less_emissions=less_emissions,
@@ -468,16 +568,12 @@ def search_split_tickets_tool(
         carry_on=carry_on,
         price_cap=price_cap,
     )
-    trips = as_trips(plan)
-    _reject_past([leg.departure_date for item in trips for leg in item.legs])
+    trips = _flight_trips(plan)
     if len(trips) != 1:
         raise ValueError("split tickets take one one-way route or one round-trip (trip='rt')")
     (split_query,) = _overlay_carrier_filters(
-        (trips[0],),
-        airlines=parse_airline_codes(airlines),
-        exclude_airlines=parse_airline_codes(exclude_airlines),
-        alliances=parse_alliances(alliance),
-        exclude_alliances=parse_alliances(exclude_alliance),
+        trips,
+        **_carrier_filters(airlines, exclude_airlines, alliance, exclude_alliance),
     )
     via_codes = parse_via_airports(via, role="via")
     validate_split_request(
@@ -488,28 +584,22 @@ def search_split_tickets_tool(
         leg_max_stops=leg_max_stops,
         top=top,
     )
-    shop = _shop_filters(
-        depart_window=depart_window,
-        arrive_before=arrive_before,
-        depart_after=depart_after,
-        max_duration=max_duration,
-        min_layover=min_layover,
-        max_layover=max_layover,
-        exclude_via=exclude_via,
-        no_overnight=no_overnight,
-        require_overnight=require_overnight,
-        exclude_airports=exclude_airports,
-        include_airports=include_airports,
+    # Hub requirements apply to the pair. Each ticket keeps its own connection filters.
+    offer = _time_filters(depart_window, arrive_before, depart_after)
+    offer.update(
+        max_duration_hours=max_duration,
+        min_layover_hours=min_layover,
+        max_layover_hours=max_layover,
+        **_connection_filters(None, exclude_via, no_overnight, require_overnight),
     )
+    del offer["via"]
     split_filters = SplitFilters(
-        offer=parse_offer_filters(
-            **{k: v for k, v in shop.items() if k not in _SPLIT_NOT_OFFER_KEYS}
-        ),
-        exclude_airports=shop["exclude_airports"] or (),
-        include_airports=shop["include_airports"] or (),
+        exclude_airports=parse_via_airports(exclude_airports, role="exclude-airports") or (),
+        include_airports=parse_via_airports(include_airports, role="include-airports") or (),
+        offer=parse_offer_filters(**offer),
     )
-    report = _with_search_lock(
-        lambda: search_split_tickets(
+    with _search_guard:
+        report = search_split_tickets(
             split_query,
             filters=split_filters,
             baggage_buffer=baggage_buffer or 0,
@@ -525,7 +615,6 @@ def search_split_tickets_tool(
             proxy=proxy,
             deadline_seconds=deadline_seconds,
         )
-    )
     return _owned(stamp_split(dict(report.to_dict())))
 
 
@@ -576,8 +665,8 @@ def search_dates_tool(
     validate_date_window(start_date, end_date)
     kind, stay = resolve_date_trip(trip, nights)
     currency, baggage_buffer = resolve_quote_and_buffer(currency, origin, baggage_buffer)
-    report = _with_search_lock(
-        lambda: search_dates(
+    with _search_guard:
+        report = search_dates(
             origin,
             destination,
             start_date,
@@ -590,23 +679,15 @@ def search_dates_tool(
             cabin=cabin,
             trip=kind,
             nights=stay,
-            airlines=parse_airline_codes(airlines),
-            exclude_airlines=parse_airline_codes(exclude_airlines),
-            alliances=parse_alliances(alliance),
-            exclude_alliances=parse_alliances(exclude_alliance),
-            via=parse_via_airports(via),
-            exclude_via=parse_via_airports(exclude_via, role="exclude-via"),
-            no_overnight=parse_overnight_airports(no_overnight, role="no-overnight"),
-            require_overnight=parse_overnight_airports(require_overnight, role="require-overnight"),
+            **_carrier_filters(airlines, exclude_airlines, alliance, exclude_alliance),
+            **_connection_filters(via, exclude_via, no_overnight, require_overnight),
             exclude_airports=parse_via_airports(exclude_airports, role="exclude-airports"),
             include_airports=parse_via_airports(include_airports, role="include-airports"),
             bags=bags,
             carry_on=carry_on,
             price_cap=price_cap,
             nearby=nearby,
-            depart_window=parse_depart_window(depart_window),
-            arrive_before=parse_named_clock(arrive_before, role="arrive-before"),
-            depart_after=parse_named_clock(depart_after, role="depart-after"),
+            **_time_filters(depart_window, arrive_before, depart_after),
             max_duration_hours=max_duration,
             min_layover_hours=min_layover,
             max_layover_hours=max_layover,
@@ -617,7 +698,6 @@ def search_dates_tool(
             proxy=proxy,
             deadline_seconds=deadline_seconds,
         )
-    )
     return _searched(reports_payload(report), report)
 
 
@@ -668,8 +748,8 @@ def search_flex_tool(
     flex_window(around_date, flex)
     kind, stay = resolve_date_trip(trip, nights)
     currency, baggage_buffer = resolve_quote_and_buffer(currency, origin, baggage_buffer)
-    report = _with_search_lock(
-        lambda: search_flex(
+    with _search_guard:
+        report = search_flex(
             origin,
             destination,
             around_date,
@@ -685,23 +765,15 @@ def search_flex_tool(
             top=top,
             baggage_buffer=baggage_buffer,
             sort=sort,
-            airlines=parse_airline_codes(airlines),
-            exclude_airlines=parse_airline_codes(exclude_airlines),
-            alliances=parse_alliances(alliance),
-            exclude_alliances=parse_alliances(exclude_alliance),
-            via=parse_via_airports(via),
-            exclude_via=parse_via_airports(exclude_via, role="exclude-via"),
-            no_overnight=parse_overnight_airports(no_overnight, role="no-overnight"),
-            require_overnight=parse_overnight_airports(require_overnight, role="require-overnight"),
+            **_carrier_filters(airlines, exclude_airlines, alliance, exclude_alliance),
+            **_connection_filters(via, exclude_via, no_overnight, require_overnight),
             exclude_airports=parse_via_airports(exclude_airports, role="exclude-airports"),
             include_airports=parse_via_airports(include_airports, role="include-airports"),
             bags=bags,
             carry_on=carry_on,
             price_cap=price_cap,
             nearby=nearby,
-            depart_window=parse_depart_window(depart_window),
-            arrive_before=parse_named_clock(arrive_before, role="arrive-before"),
-            depart_after=parse_named_clock(depart_after, role="depart-after"),
+            **_time_filters(depart_window, arrive_before, depart_after),
             max_duration_hours=max_duration,
             min_layover_hours=min_layover,
             max_layover_hours=max_layover,
@@ -710,7 +782,6 @@ def search_flex_tool(
             proxy=proxy,
             deadline_seconds=deadline_seconds,
         )
-    )
     return _searched(reports_payload(report), report)
 
 
@@ -738,8 +809,8 @@ def search_deals_tool(
     deadline_seconds: Optional[float] = None,
 ) -> Mapping[str, object]:
     try:
-        return _with_search_lock(
-            lambda: search_deals(
+        with _search_guard:
+            return search_deals(
                 origins,
                 start=date.fromisoformat(start) if start else None,
                 days=days,
@@ -761,7 +832,6 @@ def search_deals_tool(
                 dry_run=dry_run,
                 deadline_seconds=deadline_seconds,
             )
-        )
     except UnreadableStateError as exc:
         return stamp_local(
             {"new_deals": None, "read_error": exc.reason},
@@ -826,8 +896,8 @@ def search_explore_tool(
     currency, baggage_buffer = resolve_quote_and_buffer(
         currency, members[0] if members else origin, baggage_buffer
     )
-    report = _with_search_lock(
-        lambda: search_explore(
+    with _search_guard:
+        report = search_explore(
             origin,
             start_date,
             days=days,
@@ -838,14 +908,8 @@ def search_explore_tool(
             infants_on_lap=infants_on_lap,
             cabin=cabin,
             max_stops=max_stops,
-            airlines=parse_airline_codes(airlines),
-            exclude_airlines=parse_airline_codes(exclude_airlines),
-            alliances=parse_alliances(alliance),
-            exclude_alliances=parse_alliances(exclude_alliance),
-            via=parse_via_airports(via),
-            exclude_via=parse_via_airports(exclude_via, role="exclude-via"),
-            no_overnight=parse_overnight_airports(no_overnight, role="no-overnight"),
-            require_overnight=parse_overnight_airports(require_overnight, role="require-overnight"),
+            **_carrier_filters(airlines, exclude_airlines, alliance, exclude_alliance),
+            **_connection_filters(via, exclude_via, no_overnight, require_overnight),
             exclude_airports=parse_via_airports(exclude_airports, role="exclude-airports"),
             include_airports=parse_via_airports(include_airports, role="include-airports"),
             exclude_regions=parse_exclude_regions(exclude_regions),
@@ -853,9 +917,7 @@ def search_explore_tool(
             carry_on=carry_on,
             price_cap=price_cap,
             nearby=nearby,
-            depart_window=parse_depart_window(depart_window),
-            arrive_before=parse_named_clock(arrive_before, role="arrive-before"),
-            depart_after=parse_named_clock(depart_after, role="depart-after"),
+            **_time_filters(depart_window, arrive_before, depart_after),
             max_duration_hours=max_duration,
             min_layover_hours=min_layover,
             max_layover_hours=max_layover,
@@ -866,7 +928,6 @@ def search_explore_tool(
             proxy=proxy,
             deadline_seconds=deadline_seconds,
         )
-    )
     return _searched(reports_payload(report), report)
 
 
@@ -956,6 +1017,7 @@ def search_hotels_tool(
     near: Optional[Mapping[str, float]] = None,
     max_distance_km: Optional[float] = None,
     deadline_seconds: Optional[float] = None,
+    compact: bool = False,
     incremental: bool = False,
     since_result: Optional[str] = None,
 ) -> Mapping[str, object]:
@@ -1010,8 +1072,8 @@ def search_hotel_rooms_tool(
     check_in_date = date.fromisoformat(check_in)
     check_out_date = date.fromisoformat(check_out)
     _reject_past((check_in_date,), label="check-in")
-    report = _with_search_lock(
-        lambda: search_hotel_rooms(
+    with _search_guard:
+        report = search_hotel_rooms(
             hotel_id,
             check_in_date,
             check_out_date,
@@ -1020,7 +1082,6 @@ def search_hotel_rooms_tool(
             adults=adults,
             rooms=rooms,
         )
-    )
     return _searched(dict(report.to_dict()))
 
 
@@ -1083,22 +1144,15 @@ def search_trip_tool(
         carry_on=carry_on,
         price_cap=price_cap,
     )
-    trips = expand_nearby_trips(as_trips(plan), nearby=nearby)
-    _reject_past([leg.departure_date for item in trips for leg in item.legs])
+    trips = _flight_trips(plan, nearby=nearby)
     currency = resolve_trips_currency(currency, trips)
     baggage_buffer = resolve_baggage_buffer(baggage_buffer, currency)
-    window = stay_window_from_trips(trips)
-    if check_in:
-        check_in_date = date.fromisoformat(check_in)
-    elif window is not None:
-        check_in_date = window[0]
-    else:
+    window = None if check_in and check_out else stay_window_from_trips(trips)
+    check_in_date = date.fromisoformat(check_in) if check_in else window and window[0]
+    if check_in_date is None:
         raise ValueError("hotel stay needs check_in (or a two-date flight route)")
-    if check_out:
-        check_out_date = date.fromisoformat(check_out)
-    elif window is not None:
-        check_out_date = window[1]
-    else:
+    check_out_date = date.fromisoformat(check_out) if check_out else window and window[1]
+    if check_out_date is None:
         raise ValueError("hotel stay needs check_out (or a two-date flight route)")
     _reject_past((check_in_date,), label="check-in")
     query = HotelQuery(
@@ -1111,23 +1165,20 @@ def search_trip_tool(
         entire_home=entire_home,
         free_cancellation=free_cancellation,
     )
-    report = _with_search_lock(
-        lambda: search_trip(
+    with _search_guard:
+        carriers = _carrier_filters(airlines, exclude_airlines, alliance, exclude_alliance)
+        connections = _connection_filters(via, exclude_via, no_overnight, require_overnight)
+        excluded = parse_via_airports(exclude_airports, role="exclude-airports")
+        report = search_trip(
             trips,
             query,
             top=top,
             baggage_buffer=baggage_buffer,
             sort=sort,
             fetch=fetch,
-            airlines=parse_airline_codes(airlines),
-            exclude_airlines=parse_airline_codes(exclude_airlines),
-            alliances=parse_alliances(alliance),
-            exclude_alliances=parse_alliances(exclude_alliance),
-            via=parse_via_airports(via),
-            exclude_via=parse_via_airports(exclude_via, role="exclude-via"),
-            no_overnight=parse_overnight_airports(no_overnight, role="no-overnight"),
-            require_overnight=parse_overnight_airports(require_overnight, role="require-overnight"),
-            exclude_airports=parse_via_airports(exclude_airports, role="exclude-airports"),
+            **carriers,
+            **connections,
+            exclude_airports=excluded,
             include_airports=parse_via_airports(include_airports, role="include-airports"),
             arrive_before=parse_named_clock(arrive_before, role="arrive-before"),
             depart_after=parse_named_clock(depart_after, role="depart-after"),
@@ -1139,12 +1190,8 @@ def search_trip_tool(
             hotel_source=source,
             deadline_seconds=deadline_seconds,
         )
-    )
     payload = reports_payload(report)
-    warning = metro_fanout_warning(
-        trips,
-        exclude_airports=parse_via_airports(exclude_airports, role="exclude-airports"),
-    )
+    warning = metro_fanout_warning(trips, exclude_airports=excluded)
     if warning:
         payload["warnings"] = [warning]
     return _searched(payload, report)
@@ -1168,8 +1215,8 @@ def search_hidden_city_tool(
     departure_date = date.fromisoformat(departure)
     back = date.fromisoformat(return_date) if return_date else None
     _reject_past((departure_date,))
-    report = _with_search_lock(
-        lambda: search_hidden_city(
+    with _search_guard:
+        report = search_hidden_city(
             origin,
             destination,
             departure_date,
@@ -1178,7 +1225,6 @@ def search_hidden_city_tool(
             top=top,
             currency=currency,
         )
-    )
     return _searched(reports_payload(report), report)
 
 
@@ -1245,14 +1291,43 @@ def split_stay_costs_tool(
     )
 
 
+def get_flight_details_tool(
+    evidence_id: str, *, access_minutes: Optional[int] = None, egress_minutes: Optional[int] = None
+) -> Mapping[str, object]:
+    return get_flight_details(
+        evidence_id, access_minutes=access_minutes, egress_minutes=egress_minutes
+    )
+
+
+def find_meetup_tool(
+    result_ids: Sequence[str],
+    *,
+    max_arrival_gap_minutes: int,
+    min_shared_hours: Optional[float] = None,
+    top: int = 5,
+) -> Mapping[str, object]:
+    payload = find_meetup(
+        result_ids,
+        max_arrival_gap_minutes=max_arrival_gap_minutes,
+        min_shared_hours=min_shared_hours,
+        top=top,
+    )
+    if payload["meetups"]:
+        record(payload, cancelled=check_cancelled)
+    return payload
+
+
 def combine_flights_tool(
     legs: Sequence[Mapping[str, object]],
     *,
     min_connection_minutes: int = 180,
     max_connection_minutes: Optional[int] = None,
     top: int = 5,
+    pareto: bool = False,
 ) -> Mapping[str, object]:
-    payload, partial = combine(legs, min_connection_minutes, max_connection_minutes, top)
+    payload, partial = combine(
+        legs, min_connection_minutes, max_connection_minutes, top, pareto=pareto
+    )
     stamp_local(payload, partial=partial)
     if payload["itineraries"]:
         record(payload, cancelled=check_cancelled)
@@ -1326,10 +1401,16 @@ def recheck_offer_tool(
     return result
 
 
-def verify_answer_tool(answer: str) -> Mapping[str, object]:
-    payload = dict(verify_answer_evidence(answer))
+def verify_answer_tool(answer: str, *, evidence_id: Optional[str] = None) -> Mapping[str, object]:
+    payload = dict(
+        verify_answer_evidence(answer)
+        if evidence_id is None
+        else verify_answer_evidence(answer, evidence_id=evidence_id)
+    )
     if payload["ok"]:
         return stamp_local(payload)
+    if evidence_id is not None and not payload["checked"]:
+        return stamp_local(payload, status="failed", error_code="no_checkable_claims")
     nothing = not payload["searches"]
     return stamp_local(
         payload,

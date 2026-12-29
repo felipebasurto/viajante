@@ -12,7 +12,8 @@ from datetime import date, datetime
 from io import StringIO
 from unittest.mock import patch
 
-from viajante.cli import _cli_parser, _owned_shop_filters_from_args, main
+from viajante.cli import _owned_shop_filters_from_args
+from viajante.cli_main import _cli_parser, main
 from viajante.cli_report import _print_dates_report
 from viajante.dates import format_week_calendar, search_dates
 from viajante.envelope import EMPTY_NOTES, stamp_search

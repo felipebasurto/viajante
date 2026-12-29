@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
-from typing import Any, Literal, Optional, Sequence, Tuple, get_args
+from decimal import Decimal
+from typing import Any, Optional, Sequence, Tuple
 
 from viajante.carriers import _normalize_airline, _passes_airline_filters
+from viajante.defaults import FLIGHT_SEARCH_SORTS as FLIGHT_SEARCH_SORTS
+from viajante.defaults import FLIGHT_SORTS, FlightSearchSort
+from viajante.defaults import FlightSort as FlightSort
 from viajante.flight_filters import (
     OfferFilters,
     _meets_requirements,
@@ -15,20 +20,22 @@ from viajante.flight_filters import (
     _passes_via_filters,
 )
 from viajante.flight_routes import _trip_max_stops
+from viajante.flight_time import matches_trip_window, meets_min_stay, stay_minutes
 from viajante.google_flights_rpc import RawFlightCard
-from viajante.models import FlightOffer, RawJourneyLeg, StopsCompare, StopsCompareSide, Trip
-from viajante.models_flights import Recommendation, Requirements
+from viajante.models import (
+    FlightOffer,
+    RawJourneyLeg,
+    RoundTrip,
+    StopsCompare,
+    StopsCompareSide,
+    Trip,
+)
+from viajante.models_flights import FlightFrontier, ParetoEntry, Recommendation, Requirements
 from viajante.parsers import clock_minutes as _clock_minutes
 from viajante.parsers import normalize_clock, parse_duration_hours, parse_price, parse_stops_count
 from viajante.recommend import hide_slow_connections, recommend_offers
 
 UNKNOWN_DURATION_SORTS_LAST = float("inf")
-
-
-FlightSort = Literal["ranked", "fare", "price", "duration", "departure", "arrival"]
-
-
-FLIGHT_SORTS: tuple[str, ...] = get_args(FlightSort)
 
 
 LOW_COST_NAMES = [
@@ -125,6 +132,10 @@ def _normalize_offer(
     depart_after: Optional[int] = None,
     depart_before: Optional[int] = None,
     arrive_after: Optional[int] = None,
+    round_trip: Optional[RoundTrip] = None,
+    outbound_after: Optional[int] = None,
+    return_by: Optional[str] = None,
+    min_stay_hours: Optional[float] = None,
     max_duration_hours: Optional[float] = None,
     min_layover_hours: Optional[float] = None,
     via: Optional[Sequence[str]] = None,
@@ -138,6 +149,10 @@ def _normalize_offer(
 ) -> Optional[FlightOffer]:
     """Parse one card. ``enforce_requirements=False`` keeps offers that miss the stop cap,
     clock bounds, duration cap, or bag ask so the recommendation can report a relaxation."""
+    if round_trip is None and any(
+        bound is not None for bound in (outbound_after, return_by, min_stay_hours)
+    ):
+        raise ValueError("round-trip time filters require a round trip")
     price_text = raw.price or ""
     price = parse_price(price_text)
     if price is None or price <= 0:
@@ -202,6 +217,16 @@ def _normalize_offer(
         checked_bags=raw.checked_bags,
         carry_on=raw.carry_on,
     )
+    if round_trip is not None:
+        if not matches_trip_window(
+            round_trip, offer, outbound_after=outbound_after, return_by=return_by
+        ):
+            return None
+        minutes = stay_minutes(round_trip, offer)
+        if min_stay_hours is not None and not meets_min_stay(minutes, min_stay_hours):
+            return None
+        if minutes is not None:
+            offer = replace(offer, stay_minutes=minutes)
     if enforce_requirements and not _meets_requirements(
         raw,
         offer,
@@ -236,6 +261,7 @@ def _shop_offers(
     airlines = trip.airlines if not trip.alliances else None
     shared: dict[str, Any] = {
         **vars(filters),
+        "round_trip": trip if isinstance(trip, RoundTrip) else None,
         "baggage_buffer": baggage_buffer,
         "airlines": airlines,
         "exclude_airlines": trip.exclude_airlines,
@@ -304,7 +330,79 @@ def compare_nonstop_vs_one_stop(offers: Sequence[FlightOffer]) -> Optional[Stops
     )
 
 
-def _offer_sort_key(offer: FlightOffer, sort: FlightSort) -> tuple[float, float]:
+def flight_frontier(
+    offers: Sequence[FlightOffer], *, currency: str, journeys: int, top: int, by_stay: bool = False
+) -> FlightFrontier:
+    """Compare fare and stops with either shorter travel or longer stays."""
+    points: dict[tuple[float, int, int], tuple[FlightOffer, int]] = {}
+    excluded = 0
+    for offer in offers:
+        hours, stops = offer.duration_hours, offer.stops_count
+        if (
+            not currency
+            or (offer.evidence is not None and offer.evidence.currency != currency)
+            or len(offer.legs) != journeys
+            or hours is None
+            or not math.isfinite(hours)
+            or hours <= 0
+            or stops is None
+            or stops < 0
+        ):
+            excluded += 1
+            continue
+        travel = round(hours * 60)
+        objective = travel
+        if by_stay:
+            if offer.stay_minutes is None:
+                excluded += 1
+                continue
+            objective = -offer.stay_minutes
+        points.setdefault((offer.price, objective, stops), (offer, travel))
+
+    # In ascending (fare, time, stops) order a dominating point must already
+    # have been seen. Negating stays lets the same minimum scan maximize time there.
+    minimum: dict[int, int] = {}
+    frontier = []
+    for point in sorted(points):
+        _, minutes, stops = point
+        if any(s <= stops and t <= minutes for s, t in minimum.items()):
+            continue
+        minimum[stops] = minutes
+        frontier.append(point)
+
+    size = len(frontier)
+    if size > top:
+        # Reserve the extremes in order, then fill any remaining slots by fare.
+        anchors = (
+            frontier[0],
+            min(frontier, key=lambda p: p[1]),
+            min(frontier, key=lambda p: p[2]),
+        )
+        frontier = sorted(list(dict.fromkeys((*anchors, *frontier)))[:top])
+    entries = []
+    if frontier:
+        base_price, base_objective, base_stops = frontier[0]
+        base_travel = points[frontier[0]][1]
+        for price, objective, stops in frontier:
+            example, travel = points[price, objective, stops]
+            entries.append(
+                ParetoEntry(
+                    offer=example,
+                    duration_minutes=travel,
+                    stops_count=stops,
+                    price_delta=float(Decimal(str(price)) - Decimal(str(base_price))),
+                    minutes_saved=base_travel - travel,
+                    stay_minutes_delta=base_objective - objective if by_stay else None,
+                    stops_delta=stops - base_stops,
+                )
+            )
+    return FlightFrontier(len(offers) - excluded, excluded, size, tuple(entries), by_stay=by_stay)
+
+
+def _offer_sort_key(offer: FlightOffer, sort: FlightSearchSort) -> tuple[float, float]:
+    if sort == "stay":
+        minutes = offer.stay_minutes
+        return (-minutes if minutes is not None else float("inf"), offer.price)
     if sort == "duration":
         return (_duration_key(offer), offer.price)
     if sort in ("departure", "arrival"):
@@ -319,7 +417,7 @@ def _rank_offers(
     offers: Sequence[FlightOffer],
     *,
     top: int,
-    sort: FlightSort = "ranked",
+    sort: FlightSearchSort = "ranked",
 ) -> Tuple[FlightOffer, ...]:
     rows = offers if sort != "ranked" else hide_slow_connections(offers)
     rows = sorted(rows, key=lambda offer: _offer_sort_key(offer, sort))
@@ -335,6 +433,7 @@ def _rank_offers(
             offer.duration_hours,
             offer.layover_city,
             offer.flight_numbers,
+            offer.stay_minutes,
         )
         if key in seen:
             continue

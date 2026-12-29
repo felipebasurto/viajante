@@ -32,10 +32,11 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 
 ## Public contract
 
-- CLI (`viajante <cmd> --help`): `flights` (`--split-tickets`), `dates`, `flex`,
+- CLI (`viajante <cmd> --help`): `flights` (`--split-tickets`), `dates`, `flex`, `matrix`,
   `explore`, `airports`, `hotels`, `hotel-rooms`, `trip`, `hidden-city`,
   `awards`, `points`, `recheck-offer`, `history`, `watch`, `deals`, `profile`, `bench`, `feedback`.
 - MCP (stdio, or opt-in loopback Streamable HTTP): `search_flights`,
+  `search_matrix`, `get_flight_details`, `find_meetup`,
   `search_dates`, `search_flex`, `search_trip`, `search_explore`,
   `lookup_airports`, `search_hotels`, `search_hotel_rooms`, `get_hotel_details`,
   `search_split_tickets`, `search_hidden_city`, `compare_awards`,
@@ -46,9 +47,9 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 - Library: `get_flights` (a route spec or trip objects; turning prose into a
   route is the caller's job), the `search_*` functions, `get_hotel_details`, and
   `validate_itinerary`.
-- `proxy` (CLI `--proxy`, MCP `proxy`) applies to flights, dates, flex, explore.
+- `proxy` (CLI `--proxy`, MCP `proxy`) applies to flights, dates, flex, matrix, explore.
 - A skill's CLI sketch is not argparse. If a flag in a skill is missing from
-  `cli.py`, the code wins; do not complete a second CLI contract.
+  `cli_main.py`, the code wins; do not complete a second CLI contract.
 
 ## Wording and evidence rules
 
@@ -293,8 +294,14 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 
 - `incremental` and `since_result` are opt-in. Match the exact search in the process
   ledger before sending a patch. Always retain full evidence in the ledger.
-- `query_budget` limits logical one-way public queries. Unsearched candidates
+- On `search_flights`, `query_budget` limits logical one-way public queries. Unsearched candidates
   remain `not_loaded`. A deadline or block stops follow-up waves.
+- `search_matrix` defaults to an offline plan. Positive budgets cover logical
+  trips per page. A cursor resumes the same axes and filters. Deltas refer
+  only to that page and never include unpriced cells.
+- `find_meetup` uses existing flight or matrix result IDs. Keep all intended
+  parties, one currency and one arrival airport. `get_flight_details` reads
+  one saved offer. `verify_answer` with an evidence ID checks only that offer.
 - `combine_flights` and `get_travel_memory` are local. Combinations use proven
   times and fares from one-way ledger offers only. Connections are unprotected.
   Only a named `watch_price` run with `remember_hours` may persist a historical

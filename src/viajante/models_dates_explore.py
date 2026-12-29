@@ -172,6 +172,54 @@ class DatePriceRow:
         return payload
 
 
+def _window_coverage(report: DateCalendarReport | FlexSearchReport) -> SearchCoverage:
+    days = report.days
+    succeeded = sum(row.status == "ok" and row.price is not None for row in days)
+    empty = sum(row.status == "empty" for row in days)
+    failed = len(days) - succeeded - empty
+    bounded = any(row.scope_bound for row in days)
+    expected = (report.end_date - report.start_date).days + 1
+    missing = len({row.departure_date for row in days}) != expected
+    codes = [row.error.code if row.error else None for row in days]
+    codes.extend(error.code for row in days for error in row.page_errors)
+    has_page_errors = len(codes) > len(days)
+    scope: dict[str, object] = {"kind": "date_window"}
+    if bounded:
+        scope["public_page_outbound_limit"] = 8
+    shop_cut = False
+    if isinstance(report, FlexSearchReport):
+        scope.update(kind="flex_window", around=report.around.isoformat())
+        # Flex counts its follow-up shop in the deadline denominator.
+        codes.append(report.error.code if report.error else None)
+        shop_cut = codes[-1] == SearchErrorCode.DEADLINE
+    scope.update({"from": report.start_date.isoformat(), "to": report.end_date.isoformat()})
+
+    unsearched = _deadline_stop(codes)
+    if unsearched:
+        reason = "deadline"
+    elif bounded:
+        reason = "bounded_outbound_board"
+        unsearched = "outbound candidates outside the first eight returned"
+    elif missing or failed or has_page_errors:
+        reason = "partial_results"
+        if missing:
+            window = "flex window" if isinstance(report, FlexSearchReport) else "window"
+            unsearched = f"dates missing from the requested {window}"
+    else:
+        reason = "completed_scope"
+    return SearchCoverage(
+        scope=scope,
+        attempted=len(days) + shop_cut,
+        succeeded=succeeded,
+        empty=empty,
+        failed=failed + shop_cut,
+        complete=reason == "completed_scope",
+        strategy="heuristic" if bounded else "finite",
+        stopping_reason=reason,
+        unsearched=unsearched,
+    )
+
+
 @dataclass(frozen=True)
 class DateCalendarReport:
     searched_at: datetime
@@ -212,62 +260,7 @@ class DateCalendarReport:
             tuple(_stamp_date_row_typical(row, typical) for row in self.days),
         )
         if self.coverage is None:
-            succeeded = sum(row.status == "ok" and row.price is not None for row in self.days)
-            empty = sum(row.status == "empty" for row in self.days)
-            failed = len(self.days) - succeeded - empty
-            scope_bound = any(row.scope_bound for row in self.days)
-            expected = (self.end_date - self.start_date).days + 1
-            cut = _deadline_stop(
-                [row.error.code if row.error else None for row in self.days]
-                + [error.code for row in self.days for error in row.page_errors]
-            )
-            missing = len({row.departure_date for row in self.days}) != expected
-            coverage_complete = (
-                cut is None
-                and not scope_bound
-                and not missing
-                and not failed
-                and not any(row.page_errors for row in self.days)
-            )
-            object.__setattr__(
-                self,
-                "coverage",
-                SearchCoverage(
-                    scope={
-                        "kind": "date_window",
-                        **({"public_page_outbound_limit": 8} if scope_bound else {}),
-                        "from": self.start_date.isoformat(),
-                        "to": self.end_date.isoformat(),
-                    },
-                    attempted=len(self.days),
-                    succeeded=succeeded,
-                    empty=empty,
-                    failed=failed,
-                    complete=coverage_complete,
-                    strategy="heuristic" if scope_bound else "finite",
-                    stopping_reason=(
-                        "completed_scope"
-                        if coverage_complete
-                        else "deadline"
-                        if cut
-                        else "bounded_outbound_board"
-                        if scope_bound
-                        else "partial_results"
-                    ),
-                    unsearched=(
-                        None
-                        if coverage_complete
-                        else cut
-                        or (
-                            "outbound candidates outside the first eight returned"
-                            if scope_bound
-                            else "dates missing from the requested window"
-                            if missing
-                            else None
-                        )
-                    ),
-                ),
-            )
+            object.__setattr__(self, "coverage", _window_coverage(self))
 
     def to_dict(self) -> Mapping[str, object]:
         payload: dict[str, object] = {
@@ -343,64 +336,7 @@ class FlexSearchReport:
             tuple(_stamp_date_row_typical(row, self.typical) for row in self.days),
         )
         if self.coverage is None:
-            succeeded = sum(row.status == "ok" and row.price is not None for row in self.days)
-            empty = sum(row.status == "empty" for row in self.days)
-            failed = len(self.days) - succeeded - empty
-            scope_bound = any(row.scope_bound for row in self.days)
-            expected = (self.end_date - self.start_date).days + 1
-            codes = [row.error.code if row.error else None for row in self.days] + [
-                error.code for row in self.days for error in row.page_errors
-            ]
-            cut = _deadline_stop(codes + [self.error.code if self.error else None])
-            shop_cut = self.error is not None and self.error.code == SearchErrorCode.DEADLINE
-            missing = len({row.departure_date for row in self.days}) != expected
-            coverage_complete = (
-                cut is None
-                and not scope_bound
-                and not missing
-                and not failed
-                and not any(row.page_errors for row in self.days)
-            )
-            object.__setattr__(
-                self,
-                "coverage",
-                SearchCoverage(
-                    scope={
-                        "kind": "flex_window",
-                        **({"public_page_outbound_limit": 8} if scope_bound else {}),
-                        "around": self.around.isoformat(),
-                        "from": self.start_date.isoformat(),
-                        "to": self.end_date.isoformat(),
-                    },
-                    attempted=len(self.days) + shop_cut,
-                    succeeded=succeeded,
-                    empty=empty,
-                    failed=failed + shop_cut,
-                    complete=coverage_complete,
-                    strategy="heuristic" if scope_bound else "finite",
-                    stopping_reason=(
-                        "completed_scope"
-                        if coverage_complete
-                        else "deadline"
-                        if cut
-                        else "bounded_outbound_board"
-                        if scope_bound
-                        else "partial_results"
-                    ),
-                    unsearched=(
-                        None
-                        if coverage_complete
-                        else cut
-                        or (
-                            "outbound candidates outside the first eight returned"
-                            if scope_bound
-                            else "dates missing from the requested flex window"
-                            if missing
-                            else None
-                        )
-                    ),
-                ),
-            )
+            object.__setattr__(self, "coverage", _window_coverage(self))
 
     def to_dict(self) -> Mapping[str, object]:
         legs = [(self.origin, self.destination)]

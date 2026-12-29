@@ -77,9 +77,7 @@ class ChromiumSession:
         return self._ensure_context().new_page()
 
     def reset(self) -> None:
-        with contextlib.suppress(Exception):
-            self._persist_state()
-        self._teardown()
+        self.close()
 
     def close(self) -> None:
         with contextlib.suppress(Exception):

@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Optional, Sequence
 
 from viajante.airports import get_airport, metro_members
-from viajante.models import normalize_currency
+from viajante.models_common import normalize_currency
 
 CURRENCY_REQUIRED = (
     "Cannot prove a quote currency from the origin airport's country. "

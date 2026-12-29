@@ -294,8 +294,8 @@ class RuntimeAndRosterRegressions(unittest.TestCase):
         self.assertTrue(runtime["python_version"])
         out = io.StringIO()
         with (
-            patch("viajante.cli._PARSER", None),
-            patch("viajante.cli.package_version", return_value="1.4.0"),
+            patch("viajante.cli_main._PARSER", None),
+            patch("viajante.cli_main.package_version", return_value="1.4.0"),
             redirect_stdout(out),
         ):
             self.assertEqual(main(["--version"]), 0)

@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "viajante",
   "display_name": "Viajante",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Flight and hotel search from your own machine: Google Flights, Google Hotels and Booking evidence. No API keys.",
   "long_description": "Viajante returns provider evidence for flights and hotels: fares, dates, stops, clocks, hotel stays and re-checks of a finalist. It reads the public pages from this computer, so it needs no account or API key. Every result carries a status, so an empty or unfinished search is never reported as \"no flights\". Viajante does not convert currencies and does not recommend; the assistant weighs the evidence.",
   "author": {
@@ -42,6 +42,10 @@
       "description": "Get flight offers for named routes and travel dates."
     },
     {
+      "name": "search_matrix",
+      "description": "Plan routes, dates and stay lengths, then shop a bounded page."
+    },
+    {
       "name": "search_dates",
       "description": "Get a fare calendar for a fixed route and explicit date range."
     },
@@ -63,7 +67,7 @@
     },
     {
       "name": "lookup_airports",
-      "description": "Resolve a city or IATA code to airports."
+      "description": "Find airports by city, IATA code or radius."
     },
     {
       "name": "search_hotels",
@@ -96,6 +100,14 @@
     {
       "name": "combine_flights",
       "description": "Join existing one-way offer pools locally into unprotected tickets."
+    },
+    {
+      "name": "find_meetup",
+      "description": "Match groups arriving from different origins at one airport."
+    },
+    {
+      "name": "get_flight_details",
+      "description": "Read one stored flight and its UTC timeline offline."
     },
     {
       "name": "validate_itinerary",

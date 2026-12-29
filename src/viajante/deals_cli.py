@@ -9,8 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Mapping
 
-from viajante.deals import DEFAULT_QUERY_BUDGET, DEFAULT_SEEN_DAYS, search_deals
-from viajante.history import ENV_RECORD
+from viajante.defaults import DEFAULT_QUERY_BUDGET, DEFAULT_SEEN_DAYS, ENV_RECORD
 from viajante.models_common import MAX_STOPS_CHOICES
 from viajante.profile import PROFILE_FIELDS, read_profile, update_profile
 from viajante.storage import write_json_atomic
@@ -45,21 +44,14 @@ def _list(value: str) -> list[str]:
 
 
 def _add_saved_filters(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--currency", default=None, help="ISO 4217 quote currency")
-    parser.add_argument("--max-stops", type=int, choices=MAX_STOPS_CHOICES, default=None)
-    parser.add_argument(
-        "--min-distance-km", type=float, default=None, help="One-way great-circle distance"
-    )
-    parser.add_argument(
-        "--exclude-regions", type=_list, default=None, help="Comma-separated regions"
-    )
-    parser.add_argument(
-        "--max-price-per-km", type=float, default=None, help="Fare over the km of every leg"
-    )
+    parser.add_argument("--currency", help="ISO 4217 quote currency")
+    parser.add_argument("--max-stops", type=int, choices=MAX_STOPS_CHOICES)
+    parser.add_argument("--min-distance-km", type=float, help="One-way great-circle distance")
+    parser.add_argument("--exclude-regions", type=_list, help="Comma-separated regions")
+    parser.add_argument("--max-price-per-km", type=float, help="Fare over the km of every leg")
     parser.add_argument(
         "--min-below-typical-pct",
         type=float,
-        default=None,
         help="Percent below the low end of Google's typical range",
     )
 
@@ -72,7 +64,7 @@ def add_parsers(sub: Any) -> None:
         epilog=PROFILE_EXAMPLES,
     )
     profile.add_argument(
-        "--home", type=_list, default=None, metavar="IATA[,IATA...]", help="Airport or metro codes"
+        "--home", type=_list, metavar="IATA[,IATA...]", help="Airport or metro codes"
     )
     _add_saved_filters(profile)
     profile.add_argument(
@@ -89,13 +81,12 @@ def add_parsers(sub: Any) -> None:
     deals.add_argument(
         "--origin",
         type=_list,
-        default=None,
         metavar="IATA[,IATA...]",
         help="Default: the saved home airports",
     )
-    deals.add_argument("--start", type=date.fromisoformat, default=None, metavar="YYYY-MM-DD")
+    deals.add_argument("--start", type=date.fromisoformat, metavar="YYYY-MM-DD")
     deals.add_argument("--days", type=int, default=1, help="Departure days checked per route")
-    deals.add_argument("--nights", type=int, default=None, help="Round trips of this stay length")
+    deals.add_argument("--nights", type=int, help="Round trips of this stay length")
     deals.add_argument("--explore", action=argparse.BooleanOptionalAction, default=True)
     deals.add_argument(
         "--rss", action="append", default=[], metavar="URL", help="Public RSS or Atom feed"
@@ -107,10 +98,8 @@ def add_parsers(sub: Any) -> None:
         help="Check Explore fares again; feed routes are always checked",
     )
     _add_saved_filters(deals)
-    deals.add_argument("--max-price", type=float, default=None)
-    deals.add_argument(
-        "--min-drop-pct", type=float, default=None, help="Percent below the recorded prior low"
-    )
+    deals.add_argument("--max-price", type=float)
+    deals.add_argument("--min-drop-pct", type=float, help="Percent below the recorded prior low")
     deals.add_argument(
         "--query-budget",
         type=int,
@@ -129,7 +118,7 @@ def add_parsers(sub: Any) -> None:
     deals.add_argument(
         "--quiet-when-empty", action="store_true", help="Print nothing when there is no new deal"
     )
-    deals.add_argument("--save", default=None, metavar="FILE", help="Write the JSON atomically")
+    deals.add_argument("--save", metavar="FILE", help="Write the JSON atomically")
 
 
 def _saved_filters(args: argparse.Namespace) -> dict[str, Any]:
@@ -174,6 +163,8 @@ def _print_deal(deal: Mapping[str, Any]) -> None:
 
 
 def run_deals(args: argparse.Namespace) -> int:
+    from viajante.deals import search_deals
+
     quiet = args.quiet_when_empty
     try:
         result = search_deals(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import _isolate  # noqa: F401
 import json
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -108,6 +109,88 @@ class AppViewTests(unittest.TestCase):
         # Without size-changed the host keeps the iframe at its small default height.
         self.assertIn('"ui/notifications/size-changed"', html)
         self.assertIn('"ui/open-link"', html)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is not installed")
+    def test_comparison_resolves_offers_and_shows_signed_differences(self) -> None:
+        # Deliver an MCP result to the shipped script without a browser or external resources.
+        harness = r"""
+const assert = require("node:assert/strict");
+class Element {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.style = {setProperty(){}}; this.dataset = {};
+  }
+  appendChild(child) { this.children.push(child); return child; }
+  get firstChild() { return this.children[0]; }
+  setAttribute(name, value) { this[name] = value; }
+  addEventListener(name, fn) { this[name] = fn; }
+  createTHead() { return this.appendChild(new Element("thead")); }
+  createTBody() { return this.appendChild(new Element("tbody")); }
+  insertRow() { return this.appendChild(new Element("tr")); }
+  insertCell() { return this.appendChild(new Element("td")); }
+  all() { return [this, ...this.children.flatMap(n => n.all())]; }
+}
+const queries = new Element("section");
+const document = {createElement: tag => new Element(tag),
+  getElementById: id => id === "queries" ? queries : new Element(id)};
+const window = {parent: {postMessage(){}}, addEventListener: Element.prototype.addEventListener};
+class ResizeObserver { observe(){} }
+"""
+        probe = r"""
+const row = {query: {trip: "rt", google_flights_url: "https://example.test/trip"},
+  page_errors: [{code: "cards_unparsed", message: "2 of 3 itinerary cards parsed."}],
+  offers: [{airline: "First", flight_numbers: ["AB1", "AB2"], stay_minutes: 2240,
+    legs: [{departure: "17:15"}, {departure: "07:55"}], evidence: {evidence_id: "one"}}],
+  pareto: {truncated: true, frontier_size: 4, excluded_count: 1, entries: [
+    {price: 50, duration_minutes: 150, stops_count: 1, stay_minutes: 2240, evidence_id: "one"},
+    {price: 55.25, duration_minutes: 165, stops_count: 0, offer: {airline: "Second"},
+      price_delta: 5.25, minutes_saved: -15, stops_delta: -1},
+    {price: 70, duration_minutes: 90, stops_count: 1, evidence_id: "unknown",
+      price_delta: 20, minutes_saved: 60, stops_delta: 0}
+  ]}};
+window.message({source: window.parent, data: {jsonrpc: "2.0",
+  method: "ui/notifications/tool-result",
+  params: {structuredContent: {currency: "EUR", queries: [row]}}}});
+const table = queries.all().find(n => n.tag === "table");
+const partial = queries.all().find(n => n.tag === "details");
+assert.deepEqual(partial.children.map(n => n.textContent), ["Partial", row.page_errors[0].message]);
+const texts = table.all().map(n => n.textContent);
+for (const text of ["AB1 AB2", "Second", "Max stops", "Fare · EUR", "37h 20m stay",
+                    "3 of 4 trade-offs · 1 not compared", "+5.25", "+15m", "−1", "−1h"])
+  assert.ok(texts.includes(text), text);
+const buttons = table.all().filter(n => n.tag === "button");
+assert.equal(buttons.length, 2);
+for (const button of buttons) {
+  assert.equal(button["aria-expanded"], "false");
+  button.click();
+  assert.equal(button["aria-expanded"], "true");
+  button.click();
+  assert.equal(button["aria-expanded"], "false");
+}
+assert.deepEqual(table.all().filter(n => n.className === "airline").map(n => n.textContent),
+                 ["First", "Second"]);
+assert.ok(table.all().some(n => n.href === row.query.google_flights_url));
+assert.ok(table.all().some(n => n.textContent === "At destination"));
+assert.ok(table.all().some(n => n.textContent === "37h 20m"));
+row.pareto.criteria = ["price", "stay_minutes", "stops_count"];
+row.pareto.entries = [row.pareto.entries[0],
+  {...row.pareto.entries[1], stay_minutes: 2670, stay_minutes_delta: 430}];
+window.message({source: window.parent, data: {jsonrpc: "2.0",
+  method: "ui/notifications/tool-result",
+  params: {structuredContent: {currency: "EUR", queries: [row]}}}});
+const byStay = queries.all().filter(n => n.tag === "table").pop().all().map(n => n.textContent);
+for (const text of ["Stay", "44h 30m", "+7h 10m"]) assert.ok(byStay.includes(text), text);
+const hotel = {selection_id: "sel_1", title: "Casa", total_price: 130};
+const media = {sel_1: {link: "https://example.test/casa", photos: ["https://lh3.googleusercontent.com/casa"]}};
+window.message({source: window.parent, data: {jsonrpc: "2.0",
+  method: "ui/notifications/tool-result",
+  params: {_meta: {"viajante/hotelMedia": media}, structuredContent: {compact: true,
+    price_basis: "total_stay", currency: "EUR", queries: [{query: {}, offers: [hotel]}]}}}});
+assert.ok(queries.all().some(n => n.href === media.sel_1.link));
+assert.ok(queries.all().some(n => n.src && n.src.startsWith(media.sel_1.photos[0])));
+assert.equal(hotel.link, undefined);
+"""
+        script = self.html.split("<script>", 1)[1].split("</script>", 1)[0]
+        subprocess.run(["node"], input=harness + script + probe, text=True, check=True)
 
     def test_the_view_keeps_the_design_stance(self) -> None:
         # No recommendation prose and no "none found" wording outside provider_empty.

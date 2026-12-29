@@ -50,6 +50,7 @@ class DealTests(unittest.TestCase):
         self.seen = Path(tmp.name) / SEEN_FILE
         self.explored: dict[str, float | None] = {"LHR": 200.0, "NRT": 400.0, "BOS": 40.0}
         self.live: dict[str, float | SearchError] = {"LHR": 210.0, "NRT": 390.0, "BOS": 40.0}
+        self.by_day: dict[date, float | SearchError] = {}
         self.explore_error: SearchError | None = None
         self.typical: tuple[float, float] | None = None
         self.checked: list[tuple[str, str, date]] = []
@@ -86,7 +87,7 @@ class DealTests(unittest.TestCase):
         for trip in trips:
             query = getattr(trip, "outbound", trip)
             self.checked.append((query.origin, query.destination, query.departure_date))
-            answer = self.live[query.destination]
+            answer = self.by_day.get(query.departure_date, self.live[query.destination])
             if isinstance(answer, SearchError):
                 rows.append(QueryFailure(query, answer))
                 continue
@@ -135,6 +136,31 @@ class DealTests(unittest.TestCase):
         self.assertEqual(sorted(self.routes(result["new_deals"])), ["BOS", "LHR"])
         self.assertEqual(result["new_deals"][0]["below_typical_low_pct"], 30.0)
 
+    def test_below_typical_checks_the_original_same_currency_range(self) -> None:
+        self.explored = {"LHR": 200.0}
+        self.typical = (300.0, 500.0)
+        self.live["LHR"] = 240.10
+        self.assertEqual(self.run_deals()["new_deals"][0]["below_typical_low_pct"], 20.0)
+        self.assertEqual(self.run_deals(min_below_typical_pct=20)["new_deals"], [])
+        self.live["LHR"] = 240.0
+        self.assertEqual(len(self.run_deals(min_below_typical_pct=20)["new_deals"]), 1)
+        self.assertEqual(self.run_deals(min_below_typical_pct=20, currency="EUR")["new_deals"], [])
+
+    def test_price_per_km_checks_both_explore_and_live_prices_before_rounding(self) -> None:
+        distance = route_distance_km(("JFK", "LHR"))
+        assert distance
+        cap = distance / 20
+        self.explored = {"LHR": cap + 0.01}
+        self.assertEqual(self.run_deals(max_price_per_km=0.05)["new_deals"], [])
+        self.assertEqual(self.checked, [])
+        self.explored["LHR"] = cap
+        self.live["LHR"] = cap + 0.01
+        self.assertEqual(self.run_deals(max_price_per_km=0.05)["new_deals"], [])
+        self.assertEqual(len(self.checked), 1)
+        self.live["LHR"] = cap
+        deal = self.run_deals(max_price_per_km=0.05)["new_deals"][0]
+        self.assertEqual(deal["price_per_km"], 0.05)
+
     def test_a_drop_is_read_from_the_log_the_live_check_writes(self) -> None:
         self.explored = {"LHR": 200.0}
 
@@ -152,6 +178,11 @@ class DealTests(unittest.TestCase):
         ):
             self.live["LHR"] = 300.0
             self.assertEqual(self.run_deals(min_drop_pct=20)["new_deals"], [])
+            with patch.dict(os.environ, {ENV_RECORD: "0"}):
+                self.live["LHR"] = 240.10
+                self.assertEqual(self.run_deals(min_drop_pct=20)["new_deals"], [])
+                self.live["LHR"] = 240.0
+                self.assertEqual(len(self.run_deals(min_drop_pct=20)["new_deals"]), 1)
             self.live["LHR"] = 210.0
             deal = self.run_deals(min_drop_pct=20)["new_deals"][0]
         self.assertEqual((deal["prior_low"], deal["drop_from_prior_low_pct"]), (300.0, 30.0))
@@ -191,6 +222,79 @@ class DealTests(unittest.TestCase):
         self.assertEqual([row[2] for row in self.checked], [START + timedelta(n) for n in range(3)])
         self.assertEqual(len(result["new_deals"]), 1)
 
+    def overlapping(self, *, starts=(0, 2), **kwargs) -> dict:
+        items = "".join(
+            f"<item><title>JFK-LHR {START + timedelta(days=n)}</title></item>" for n in starts
+        )
+        body = f"<rss><channel>{items}</channel></rss>".encode()
+        kwargs.setdefault("explore", False)
+        kwargs.setdefault("query_budget", 6)
+        self.checked.clear()
+        with patch("viajante.deals.fetch_feed", return_value=body):
+            return self.run_deals(days=3, rss=[FEED], **kwargs)
+
+    def test_overlapping_windows_check_and_alert_each_departure_once(self) -> None:
+        shared = START + timedelta(days=2)
+        self.by_day = {shared: 150.0}
+        result = self.overlapping(since_last=True, nights=4)
+        self.assertEqual([x[2] for x in self.checked], [START + timedelta(n) for n in range(5)])
+        self.assertEqual(result["coverage"]["queries_used"], 5)
+        self.assertEqual(len(result["new_deals"]), 1)
+        deal = result["new_deals"][0]
+        self.assertEqual(deal["departure_date"], shared.isoformat())
+        self.assertEqual(deal["return_date"], (shared + timedelta(days=4)).isoformat())
+        self.assertEqual(deal["sources"], ["rss"])
+        seen = json.loads(self.seen.read_text(encoding="utf-8"))["deals"]
+        self.assertEqual(list(seen), [f"JFK-LHR:{shared}:4:USD"])
+        again = self.overlapping(since_last=True, nights=4, starts=(1,))
+        self.assertEqual(again["new_deals"], [])
+        self.assertEqual(len(again["skipped_seen"]), 1)
+        moved = START + timedelta(days=1)
+        self.by_day[moved] = 149.0
+        changed = self.overlapping(since_last=True, nights=4, dry_run=True)
+        self.assertEqual([d["departure_date"] for d in changed["new_deals"]], [moved.isoformat()])
+        self.assertEqual(len(changed["skipped_seen"]), 1)
+        self.assertEqual(json.loads(self.seen.read_text(encoding="utf-8"))["deals"], seen)
+
+    def test_overlapping_windows_spend_only_the_incremental_budget(self) -> None:
+        self.by_day = {START: 120.0, START + timedelta(days=4): 130.0}
+        exact = self.overlapping(query_budget=5)
+        self.assertEqual([d["price"] for d in exact["new_deals"]], [120.0, 130.0])
+        self.assertEqual((len(self.checked), exact["coverage"]["queries_used"]), (5, 5))
+        self.assertEqual(exact["coverage"]["unsearched"], [])
+        short = self.overlapping(query_budget=4)
+        self.assertEqual([d["price"] for d in short["new_deals"]], [120.0])
+        self.assertEqual((len(self.checked), short["coverage"]["queries_used"]), (3, 3))
+        self.assertEqual(short["coverage"]["unsearched"][0]["reason"], "query_budget")
+        self.assertEqual(short["completeness"], "partial")
+
+    def test_shared_errors_and_filters_count_once(self) -> None:
+        shared = START + timedelta(days=2)
+        self.by_day[shared] = SearchError(SearchErrorCode.FETCH_FAILED, "failed")
+        result = self.overlapping()
+        self.assertEqual(len(result["verification_errors"]), 1)
+        self.assertEqual(result["completeness"], "partial")
+        self.assertEqual(len(result["new_deals"]), 2)
+        self.by_day[shared] = 300.0
+        result = self.overlapping(max_price=250.0)
+        self.assertEqual(result["coverage"]["filtered_out"], {"max_price": 1})
+
+    def test_a_shared_winner_retains_both_sources(self) -> None:
+        self.by_day[START + timedelta(days=2)] = 150.0
+        self.explored = {"LHR": 200.0}
+        result = self.overlapping(starts=(2,), explore=True, query_budget=8)
+        self.assertEqual(len(self.checked), 5)
+        self.assertEqual(result["coverage"]["queries_used"], 6)
+        self.assertEqual([d["sources"] for d in result["new_deals"]], [["rss", "explore"]])
+
+    def test_tied_fares_follow_each_windows_date_order(self) -> None:
+        result = self.overlapping(starts=(2, 0), query_budget=5)
+        self.assertEqual([(x[2] - START).days for x in self.checked], [2, 3, 4, 0, 1])
+        self.assertEqual(
+            [d["departure_date"] for d in result["new_deals"]],
+            [(START + timedelta(days=2)).isoformat(), START.isoformat()],
+        )
+
     def test_since_last_reports_once_until_a_real_drop_or_expiry(self) -> None:
         self.explored = {"LHR": 200.0}
         self.assertEqual(len(self.run_deals(since_last=True, dry_run=True)["new_deals"]), 1)
@@ -216,6 +320,15 @@ class DealTests(unittest.TestCase):
         result = self.run_deals(since_last=True, verify=False)
         self.assertEqual({deal["verified"] for deal in result["new_deals"]}, {False})
         self.assertFalse(self.seen.exists())
+
+    def test_since_last_accepts_exactly_ten_percent_on_fractional_prices(self) -> None:
+        self.explored = {"LHR": 100.60}
+        self.live["LHR"] = 100.60
+        self.run_deals(since_last=True)
+        self.live["LHR"] = 90.55
+        self.assertEqual(self.run_deals(since_last=True)["new_deals"], [])
+        self.live["LHR"] = 90.54
+        self.assertEqual(len(self.run_deals(since_last=True)["new_deals"]), 1)
 
     def test_unreadable_seen_state_fails_before_any_search(self) -> None:
         self.seen.write_text("{", encoding="utf-8")

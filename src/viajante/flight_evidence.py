@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import replace
 from datetime import datetime
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from viajante.google_flights import google_flights_url
@@ -38,6 +38,27 @@ def _offer_search_url(trip: Trip, offer: FlightOffer, query_url: Optional[str]) 
     return url._replace(query=urlencode(params)).geturl()
 
 
+def _map_offers(
+    result: QuerySuccess, query_url: Optional[str], stamp: Callable[[FlightOffer], FlightOffer]
+) -> QuerySuccess:
+    # The result keeps all originals alive. Only share stamps within this query and pass.
+    stamped: dict[int, FlightOffer] = {}
+
+    def once(offer: FlightOffer) -> FlightOffer:
+        key = id(offer)
+        if key not in stamped:
+            stamped[key] = stamp(offer)
+        return stamped[key]
+
+    return replace(
+        result,
+        google_flights_url=query_url,
+        offers=tuple(once(offer) for offer in result.offers),
+        pareto=result.pareto.map_offers(once) if result.pareto else None,
+        recommendation=result.recommendation.map_offers(once) if result.recommendation else None,
+    )
+
+
 def _stamp_google_flights_urls(
     result: QueryResult,
     *,
@@ -48,22 +69,13 @@ def _stamp_google_flights_urls(
     query_url = google_flights_url(
         result.query, html_lang=html_lang, currency=currency, country=country
     )
-    if isinstance(result, QuerySuccess):
+    if not isinstance(result, QuerySuccess):
+        return replace(result, google_flights_url=query_url)
 
-        def stamp(offer: FlightOffer) -> FlightOffer:
-            return replace(
-                offer, google_flights_url=_offer_search_url(result.query, offer, query_url)
-            )
+    def stamp(offer: FlightOffer) -> FlightOffer:
+        return replace(offer, google_flights_url=_offer_search_url(result.query, offer, query_url))
 
-        return replace(
-            result,
-            offers=tuple(stamp(offer) for offer in result.offers),
-            google_flights_url=query_url,
-            recommendation=result.recommendation.map_offers(stamp)
-            if result.recommendation
-            else None,
-        )
-    return replace(result, google_flights_url=query_url)
+    return _map_offers(result, query_url, stamp)
 
 
 def _stamp_offer_evidence(
@@ -76,19 +88,20 @@ def _stamp_offer_evidence(
     if not isinstance(result, QuerySuccess):
         return result
     query = result.query.to_dict()
+    query_url = result.google_flights_url
+    url_kind: UrlEvidenceKind = "query" if query_url else "none"
 
     def stamp(offer: FlightOffer) -> FlightOffer:
         offer_data = dict(offer.to_dict(currency))
         offer_data.pop("evidence", None)
+        # Derived from the same segments. Keep existing evidence IDs stable.
+        offer_data.pop("stay_minutes", None)
         canonical = json.dumps(
             {"query": query, "currency": currency, "offer": offer_data},
             ensure_ascii=True,
             separators=(",", ":"),
             sort_keys=True,
         ).encode()
-        query_url = result.google_flights_url
-        offer_url = offer.google_flights_url
-        url_kind: UrlEvidenceKind = "query" if query_url else "none"
         return replace(
             offer,
             evidence=OfferEvidence(
@@ -98,17 +111,13 @@ def _stamp_offer_evidence(
                 retrieved_at=retrieved_at,
                 fetch_backend=fetch_backend,
                 query_url=query_url,
-                offer_url=offer_url,
+                offer_url=offer.google_flights_url,
                 url_kind=url_kind,
             ),
             completeness=None,
         )
 
-    return replace(
-        result,
-        offers=tuple(stamp(offer) for offer in result.offers),
-        recommendation=result.recommendation.map_offers(stamp) if result.recommendation else None,
-    )
+    return _map_offers(result, query_url, stamp)
 
 
 def _report_with_evidence(

@@ -6,11 +6,12 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Mapping, Optional, Sequence, Tuple, get_args
 
 from viajante.airports import is_known_iata
+from viajante.defaults import MAX_DATE_WINDOW_DAYS
 
 DEFAULT_TOP = 8
 
@@ -168,6 +169,45 @@ def _require_price_cap(value: Optional[int]) -> None:
         return
     if value <= 0:
         raise ValueError("price_cap must be positive")
+
+
+TripKind = Literal["one-way", "rt", "multi"]
+
+
+_TRIP_ALIASES: dict[str, TripKind] = {
+    "one-way": "one-way",
+    "oneway": "one-way",
+    "one_way": "one-way",
+    "rt": "rt",
+    "round-trip": "rt",
+    "round_trip": "rt",
+    "roundtrip": "rt",
+    "multi": "multi",
+    "multi-city": "multi",
+    "multi_city": "multi",
+    "multicity": "multi",
+}
+
+
+def normalize_trip_kind(trip: str) -> TripKind:
+    key = trip.strip().casefold().replace(" ", "-")
+    try:
+        return _TRIP_ALIASES[key]
+    except KeyError:
+        raise ValueError("trip must be 'one-way', 'rt', or 'multi'") from None
+
+
+def validate_date_window(start: date, end: date, *, today: Optional[date] = None) -> None:
+    if end < start:
+        raise ValueError(
+            f"end date {end.isoformat()} must be on or after the start date {start.isoformat()}"
+        )
+    span = (end - start).days + 1
+    if span > MAX_DATE_WINDOW_DAYS:
+        raise ValueError(f"date window is at most {MAX_DATE_WINDOW_DAYS} days (got {span})")
+    check = today or date.today()
+    if start < check:
+        raise ValueError(f"start date is in the past: {start.isoformat()}")
 
 
 def normalize_currency(value: str) -> str:

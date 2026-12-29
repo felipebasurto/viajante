@@ -21,6 +21,7 @@ from viajante.airports import (
 )
 from viajante.control import checkpoint, controlled
 from viajante.dates import _fetch_or_exception, calendar_trip, one_or_many
+from viajante.defaults import DEFAULT_EXPLORE_TOP, MAX_EXPLORE_TOP
 from viajante.flight_filters import OfferFilters, owned_clock, parse_code_list, parse_offer_filters
 from viajante.flight_offers import (
     FlightSort,
@@ -52,9 +53,6 @@ from viajante.models import (
 )
 from viajante.parsers import clock_minutes as _clock_minutes
 from viajante.quote import resolve_baggage_buffer, resolve_quote_currency
-
-DEFAULT_EXPLORE_TOP = 12
-MAX_EXPLORE_TOP = 30
 
 
 class ExploreSource(Protocol):

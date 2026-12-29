@@ -223,10 +223,9 @@ def _walk(node: object, tally: _Tally, provider: str = "google") -> None:
 
     if isinstance(coverage, Mapping):
         scope = coverage.get("scope")
-        if (
-            isinstance(scope, Mapping)
-            and scope.get("kind") == "adaptive_one_way"
-            and scope.get("unsearched_queries")
+        if isinstance(scope, Mapping) and (
+            (scope.get("kind") == "adaptive_one_way" and scope.get("unsearched_queries"))
+            or (scope.get("kind") == "flight_matrix" and scope.get("outside_page_cells"))
         ):
             tally.scope_partial = True
             tally.unsearched = True

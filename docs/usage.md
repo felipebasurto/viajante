@@ -63,6 +63,8 @@ list and accepted values.
 | `--bags N` | Checked bags. Refused: no transport can verify them. |
 | `--depart-window 06:00-12:00` | Keep flights departing within a local time window. |
 | `--depart-after 08:00` / `--arrive-before 20:00` | Filter on reported local departure or arrival times. |
+| `--outbound-after 17:00` / `--return-by 2027-04-18T23:00` | Earliest outbound departure and latest arrival back at the origin on a round trip. |
+| `--min-stay-hours 36` | Require this much elapsed time between arrival and return departure on a round trip. |
 | `--depart-before 18:30` / `--arrive-after 08:00` | Keep departures at or before, and arrivals at or after, a named time. One-way public search sends the whole hour bucket to the page and checks the exact clock locally. |
 | `--less-emissions` / `--hide-separate-tickets` | Ask the page for less-emissions flights, or hide separate and self-transfer tickets. One-way public search only (`--fetch auto` or `sweep`). Each must be echoed. |
 | `--exclude-basic-economy` | Refused. The public page echoes no basic-economy filter, so viajante cannot prove it applied. |
@@ -74,7 +76,8 @@ list and accepted values.
 | `--nearby` | Include known airports in the same city as the named origin or destination. |
 | `--nearby-days N` | Cheapest fare ±N days around each requested date (default 0, off). Round trips shift both dates and keep the trip length. |
 | `--include-airports LHR,LGW` / `--exclude-airports STN` | Restrict destinations or exclude origins and destinations; exclusions take priority. |
-| `--sort duration` | Order by `ranked`, `fare`/`price`, `duration`, `departure`, or `arrival`. |
+| `--sort duration` | Order by `ranked`, `fare`/`price`, `duration`, `departure`, `arrival`, or `stay` (round trips only). |
+| `--pareto` | Compare fare and stops with shorter travel or, for `--sort stay`, longer stays before the display limit. |
 | `--baggage-buffer 30` | Add a ranking allowance for recognized low-cost carriers, in the quote currency. |
 
 The default `auto` and explicit `sweep` modes use Google's public results page.
@@ -181,6 +184,76 @@ Flights page. A baggage
 buffer is your own ranking allowance, not a provider fee. The list of low-cost
 carriers is partial, so absence from the list does not mean bags are included.
 Check baggage terms before booking.
+
+### Time at the destination
+
+Leave after work on Friday, spend at least 36 hours in London and arrive
+back in Madrid by 23:00 on Sunday. Show the longest stays first.
+
+```bash
+viajante flights MAD-LHR:2027-04-16:2027-04-18 --trip rt \
+  --outbound-after 17:00 --return-by 2027-04-18T23:00 --min-stay-hours 36 --sort stay --pareto
+```
+
+The equivalent MCP `search_flights` arguments are
+
+```json
+{"routes":["MAD-LHR:2027-04-16:2027-04-18"],"trip":"rt","outbound_after":"17:00","return_by":"2027-04-18T23:00","min_stay_hours":36,"sort":"stay","pareto":true}
+```
+
+All three bounds are independent and inclusive. `outbound_after` checks only
+the first departure in local time. In Python, pass minutes after midnight
+(`17 * 60`). `return_by` checks the final landing, including its date. Give
+an ISO date and time in the arrival airport's zone or include an offset.
+The deadline stays fixed across `--nearby-days`. The usual `--depart-after`
+and `--arrive-before` still apply to every journey.
+
+`stay_minutes` measures elapsed time at the destination airport from landing
+to takeoff, including any time spent on transfers and airport procedures.
+The calculation handles clock changes. A missing or ambiguous instant leaves
+the value absent. `--sort stay` places unknowns last and breaks ties by fare.
+Even a zero minimum requires evidence. Fractional hours are accepted.
+These options require a packaged round trip. They run locally before
+`--top` and `--pareto` within the same public limit of eight outbound candidates.
+
+With `--sort stay --pareto`, the comparison favors longer stays, lower fares
+and fewer stops. Its rows remain in fare order. `stay_minutes_delta` is the
+signed change in time at the destination relative to the first row.
+The comparison requires known stay and travel times. The display limit keeps
+the longest stay as the second priority after the lowest fare.
+`duration_minutes` and `minutes_saved` always describe travel time.
+
+### Compare fare, duration and stops
+
+To see what an extra hour or a connection costs on a particular date, run
+
+```bash
+viajante flights JFK-LHR:2027-04-12 --currency USD --pareto --top 3
+```
+
+In Python, pass `pareto=True` to `get_flights` or `search_flights`. Over MCP,
+call `search_flights` with `{"routes":["JFK-LHR:2027-04-12"],"pareto":true,"top":3}`.
+The comparison uses the cards already fetched for each query. It leaves
+`offers`, their order and the recommendation unchanged.
+
+By default, a row stays on the Pareto frontier if no other eligible flight improves at
+least one of fare, duration and stops without worsening another. Identical
+triples share one example. The comparison uses the quoted fare before any
+ranking allowance. A package uses its quoted total, the sum of journey
+durations and the maximum stops on any journey. Missing data excludes a
+row from this comparison only. The scope and any page errors still apply.
+
+- `pareto.entries` are ordered by fare. The first entry is the reference.
+  `price_delta` and `stops_delta` are changes from it. Positive `minutes_saved`
+  means less travel time. The CLI shows the change in travel time, so a
+  shorter journey has a negative Δ time.
+- `top` limits the comparison separately. It keeps the lowest fare, then the
+  shortest duration, then the fewest stops as space allows, filling by fare.
+  `frontier_size` counts distinct trade-offs before the limit. `truncated`
+  indicates that some are omitted. `compared_count` and `excluded_count`
+  cover the full filtered pool, even when package ranking stopped earlier.
+- Match `evidence_id` to a listed offer. An entry outside that list carries
+  its own `offer`. Open a comparison row in the MCP view for flight details.
 
 ### Recommendation and shortlist
 
@@ -391,7 +464,145 @@ if a fetch failed), the failure's status with `not_loaded` when none was found
 and a fetch failed or a cooldown ran, `no_results` / `filtered_out` when every
 pairing was rejected, and `provider_empty` only when every leg came back empty.
 
+## Airport radius and flight matrix
+
+```bash
+viajante airports EAS --radius-km 125 --scheduled-only
+viajante airports '43.32,-1.98' --radius-km 125 --limit 8
+viajante matrix --origins MAD,BCN --destinations CDG,LHR \
+  --start 2027-04-01 --end 2027-04-30 --nights 2-4 \
+  --depart-weekdays 5,6 --return-weekdays 7 --currency EUR
+```
+
+`lookup_airports(query="EAS", radius_km=125, scheduled_only=True)` is the
+Python equivalent of the first command. MCP uses the same inputs. A radius
+requires one airport or latitude and longitude in decimal degrees. Distances
+are straight-line kilometres, checked before rounding. Filtering precedes
+`limit`. The centre airport can appear at zero distance. This mode reports
+the IANA zone and the source and date of `scheduled_service`. A null flag
+means unknown. `scheduled_only` requires a confirmed yes. Scheduled service
+says nothing about a particular route, travel date or price.
+
+The last command plans locally and makes no provider request. It combines
+each origin with each destination, each departure date in the inclusive
+window and each stay length. Omit nights for one-way trips. Use a list like
+`2,4` for just those two stays. ISO weekdays run from Monday (1) through
+Sunday (7). The example retains Friday departures with a Sunday return.
+Stay length is the number of calendar days between flight departure dates.
+
+- Use 1–256 individual IATA airports per side, up to 31 departure days,
+  and up to 31 stay lengths of 1–365 nights. Resolve metros first. If the
+  origins imply different currencies, name one quote currency. Adults only.
+- Read `matrix.requested`, `duplicates`, `excluded_routes` (same airport
+  or same metro), `excluded_weekdays` and `valid`. The preview shows up to
+  five valid cells without consuming any. The order is departure date,
+  stay length, destination, then origin, keeping the input order within lists.
+- Set `--query-budget 1` to shop one cell or increase to 31 for one page.
+  This counts trips. A round trip can require an outbound board and up
+  to eight return boards. Retries can add HTTP requests. Each round trip
+  uses the package quote. `--top` retains 1–10 offers per cell, sorted by fare.
+- `--save FILE` writes the report. Repeat the command with `--cursor` and
+  the returned `next_cursor` to continue. Keep the same axes, filters,
+  currency and offer limit. You can change the budget and deadline. A null
+  cursor means there are no pending cells. Stop on provider blocks and
+  observe `retry_after` before resuming.
+- `cells` lists each page's first fare, its `evidence_id` and absolute and
+  percentage differences from the priced cell at `reference_index`. Read
+  `queries` for all returned offers and gaps. Comparisons use only this
+  page. `remaining` tracks work after this cursor. Even a final page can
+  be partial because other cells lie outside the page. Unpriced cells
+  do not contribute a reference fare.
+
+```python
+from viajante import search_matrix
+
+axes = dict(origins=["MAD", "BCN"], destinations=["CDG", "LHR"],
+            start="2027-04-01", end="2027-04-30", nights=[2, 3, 4],
+            depart_weekdays=[5, 6], return_weekdays=[7], currency="EUR")
+plan = search_matrix(**axes)
+print(plan["matrix"]["valid"], plan["preview"])
+```
+
 ## Planning across searches (MCP)
+
+### Match arrivals from different origins
+
+From a checkout, run the [Heathrow demo](../scripts/demo_meetup.py).
+
+```bash
+uv run --locked python scripts/demo_meetup.py
+```
+
+It requests one nonstop search per origin, MAD and BCN, for one adult each
+eight weeks ahead. Pass a future date as `YYYY-MM-DD` to choose another day.
+Both searches use EUR and return up to ten offers each. Keep the same MCP
+session open to narrow the gap. After those two searches, the comparisons,
+flight details and checks all use the returned evidence locally.
+
+On December 29, 2026 the demo returned 19 offers for February 23, 2027.
+The times below are scheduled arrivals at LHR, in UTC.
+
+| Maximum gap | MAD flight | BCN flight | Actual gap | Pair total |
+| --- | --- | --- | --- | --- |
+| 180 min | 18:15 · €43 | 20:05 · €37 | 110 min | €80 |
+| 60 min | 19:25 · €58 | 20:05 · €37 | 40 min | €95 |
+| 30 min | 18:15 · €43 | 18:20 · €69 | 5 min | €112 |
+
+These were separate tickets. The gap is between scheduled landings, not
+the time it takes to meet after collecting bags. Prices and times can change.
+The demo checks route, amount and currency against each stored offer.
+It stops on an incomplete search. Tightening a limit can also leave no
+matching pair among the flights returned.
+
+#### Using a priced matrix page
+
+Call `search_matrix` with a positive budget and `incremental=true` to
+retain a page ID. Pick a budget that covers every intended group. This
+example shops two round trips and keeps up to five offers per origin.
+
+```json
+{"origins":["MAD","BCN"],"destinations":["LHR"],"start":"2027-04-16","end":"2027-04-16","nights":[2],"currency":"EUR","top":5,"query_budget":2,"incremental":true}
+```
+
+Pass its `result_id` to `find_meetup`. For existing `search_flights` results
+use their IDs directly. One-way searches can batch named routes. For a
+round trip with `search_flights`, use a separate call per airport pair.
+
+```json
+{"result_ids":["<result_id>"],"max_arrival_gap_minutes":120,"min_shared_hours":30}
+```
+
+The local join treats each of 2–6 distinct origin airports as one group.
+Use the same party for a given origin, one currency and one trip kind.
+All groups must land at the same airport. The arrival gap runs from first
+to last arrival. Round trips require positive time together, measured from
+the last arrival to the earliest departure home. Omit `min_shared_hours`
+on one-way searches. Durations use UTC and include time spent at airports.
+
+There is at most one match per destination, minimizing the sum of the
+listed offers that meet the bounds. Read `parts` for the separate quotes,
+their timestamps and evidence IDs. Check `coverage` and `rejected_offers`.
+Only supplied pages and returned offers count. There is no new price check
+and the sum does not imply a joint booking.
+
+### Inspect a stored flight
+
+Call `get_flight_details` with `offer.evidence.evidence_id` from a search,
+a matrix cell's `evidence_id` or a meeting part's `evidence_id`. It works
+with compact results in the same process, without a new provider query.
+
+```json
+{"evidence_id":"<evidence_id>","access_minutes":60,"egress_minutes":35}
+```
+
+`offer` preserves the original quote and `evidence.retrieved_at`. The
+`timeline` lists each journey separately with UTC endpoints, elapsed minutes
+and connections. Check `airport_change`, `minutes` and `overnight` for each
+connection. Missing or ambiguous clocks stay unknown. Ground times are
+optional caller inputs, applied to each journey. `scenario.leave_utc`
+subtracts access time from departure and `scenario.arrive_utc` adds egress
+time to arrival. The scenario total requires both. Include any desired
+check-in margin yourself. Use `recheck_offer` for a fresh price.
 
 ### Search a finite set on a budget
 
@@ -419,12 +630,32 @@ those slots. Read failures on the allocated rows as usual. A provider block
 or deadline stops further waves. An incomplete sample cannot establish the
 lowest price over the window.
 
+### Compact MCP results
+
+Priced `search_matrix` pages default to `compact: true`. Set it on
+`search_flights` or `search_hotels` to reduce the text
+sent to the model. The same search can be replayed in either format within
+the five-minute cache window. Both include the status, coverage, errors,
+applied filters, original order and selection IDs.
+
+- Flight results retain journeys, segments, baggage evidence and any
+  unproven fields. The short form omits booking tokens, repeated provenance,
+  redundant URLs, score breakdowns and highlights. Use the query link if an
+  offer has no separate link. Pass the `evidence_id` alone to
+  `validate_itinerary` or `recheck_offer`.
+- Hotel results keep stay totals, cancellation and occupancy evidence.
+  The MCP App receives links and thumbnails in result `_meta` by `selection_id`.
+  Call `get_hotel_details` with that ID for the stored description and link.
+  Leave `room_rates` off to keep that lookup local.
+
 ### Receive only changes
 
-On `search_flights` or `search_hotels`, pass `incremental: true` to get a
+On `search_flights`, `search_hotels` or priced `search_matrix` pages,
+pass `incremental: true` to get a
 full result with a process-local `result_id` on a cacheable success. Store it
 along with the body. Repeat the same arguments with `since_result` set to
-that ID. The normal five-minute replay policy still applies. An empty
+that ID. Keep the same `compact` setting. Each format has its own ID.
+The normal five-minute replay policy still applies. An empty
 `patch` with `cached: true` means the same snapshot was reused. No provider
 refresh occurred.
 
@@ -455,6 +686,15 @@ to a 180-minute minimum and have no default maximum. The returned `top`
 cover only the returned offers, after evidence and duplicate checks.
 `eligible_combinations` precedes connection filtering and
 `feasible_combinations` counts paths that meet the timing bounds.
+
+Pass `"pareto":true` to `combine_flights` to keep distinct trade-offs between
+total fare and elapsed time, including connection waits. This uses all
+feasible paths through the input `offers` before applying the combination
+limit. With room for two, it keeps both the lowest fare and the shortest
+journey. The remaining places fill in fare order. Check `pareto.frontier_size`
+and `pareto.truncated`. Each itinerary includes UTC endpoints, `elapsed_minutes`,
+`price_delta` and `minutes_saved` relative to the first itinerary. The input
+searches' own display limits still apply.
 
 Map each part's zero-based `offer_index` back to the corresponding query
 and check its `evidence_id`. These are unprotected separate tickets. The
@@ -553,14 +793,16 @@ are always checked.
 **Dates.** Without `--start`, the search uses the first day of the second month
 ahead. It stays the same all month, so later runs compare like with like.
 `--days N` checks N departure days per route and keeps the cheapest that
-qualifies. `--nights N` searches round trips.
+qualifies. `--nights N` searches round trips. Overlapping windows share one
+live check per departure on the same route. If two windows pick the same
+trip, it appears once with the sources that suggested it.
 
 **What marks a fare.** `price_per_km`, `below_typical_low_pct` (against the low
 end of Google's own range) and `drop_from_prior_low_pct` (against the lowest
 price this machine recorded for the same search). The last one needs
 `VIAJANTE_PRICE_HISTORY=1`. A null means there is nothing to compare with, and
 a filter on that field drops the fare. Viajante never calls a fare an error
-fare.
+fare. Filters use the original amounts before rounding for display.
 
 **Budget.** `--query-budget` (1 to 31, default 20) caps the flight queries:
 Explore's pricing plus the live checks. Each home airport adds one Explore
@@ -571,7 +813,8 @@ that did not fit are in `coverage.unsearched`; they were not searched.
 
 `--since-last` leaves out deals already reported and lists them in
 `skipped_seen`. A deal comes back after 7 days (`--seen-days`), or sooner when
-its fare falls at least 10% below the reported one. The list is
+its fare falls at least 10% below the reported one. A deal is identified
+by route, actual departure date, stay length and currency. The list is
 `seen-deals.json` in the state directory. `--dry-run`, failed checks and
 unverified fares never change it.
 
@@ -926,6 +1169,15 @@ links in the draft come from searches recorded in this process. It checks proven
 confirm availability, or judge travel feasibility. A failed verdict lists claims no search owns (`unowned_claims`,
 or `no_search_recorded` when nothing was searched).
 
+For a draft about one flight, pass `evidence_id` alongside `answer`. This checks
+literal facts against only the stored offer, even when another offer in the
+same search would support the claim. It recognizes explicit amounts with
+currency, airport codes, ordered routes, ISO dates, local clocks and clock
+pairs, flight numbers and links. Amounts must match exactly. Inspect
+`checked_kinds` and `unowned`. A draft with no recognized facts fails with
+`no_checkable_claims`. A stale ID is invalid. Free-form assertions, including
+claims about bag inclusion or refunds, remain outside this check.
+
 ## Saving results and handling errors
 
 Search commands print tables. Add `--save FILE` to write JSON as well:
@@ -1040,6 +1292,9 @@ numbers for amounts, points and numeric IDs. `get_guide()` returns the full guid
 
 | What the traveller needs | Start here |
 | --- | --- |
+| Many airport pairs and stay lengths | `search_matrix` plans offline by default. |
+| A common arrival airport and time | `find_meetup` on stored flight results. |
+| One saved flight and its connections | `get_flight_details` by evidence ID. |
 | Offers on specific dates | `search_flights`. Add `nearby_days` to see a calendar while keeping those offers. |
 | Daily fares between two dates | `search_dates`. Use `search_flex` to shop the lowest priced day around a target date. |
 | Low fares from home, checked live | `search_deals`, with the airports saved by `manage_profile`. |
@@ -1126,7 +1381,8 @@ those signatures into the client schema.
   cancelled search is not cached, not recorded for `verify_answer`, and writes
   no rate-limit cooldown.
 - **Deadline.** `deadline_seconds` (positive, finite) on `search_flights`,
-  `search_dates`, `search_flex`, `search_explore`, `search_deals`, `search_hotels`, and
+  `search_matrix`, `search_dates`, `search_flex`, `search_explore`, `search_deals`,
+  `search_hotels`, `search_split_tickets` and
   `search_trip` bounds a call and must be a number (a string or boolean is
   rejected). `VIAJANTE_MCP_DEADLINE_SECONDS` sets a default for the MCP process,
   is validated at startup (the server exits with a clear error if it is not a
@@ -1154,16 +1410,17 @@ those signatures into the client schema.
 
 ### MCP client compatibility
 
-- **Annotations and titles.** All 26 tools carry a title and annotations
+- **Annotations and titles.** All 29 tools carry a title and annotations
   (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`),
   except the three that write a local file: `watch_price` (the watch and its
   observation), `search_deals` (deals already reported, with `since_last`) and
   `manage_profile`. Those have `readOnlyHint: false`, `idempotentHint: false`,
   `destructiveHint: false`. `openWorldHint` is `true` for the tools that ask a
-  provider (`search_flights`, `search_dates`, `search_flex`, `search_explore`,
+  provider (`search_flights`, `search_matrix`, `search_dates`, `search_flex`, `search_explore`,
   `search_deals`, `search_hotels`, `search_hotel_rooms`, `search_trip`, `search_split_tickets`,
   `search_hidden_city`, `recheck_offer`, `watch_price`, `get_hotel_details`)
-  and `false` for the local ones. `get_hotel_details` with `room_rates` false
+  and `false` for the local ones. Planning with `search_matrix` at zero budget
+  stays local. `get_hotel_details` with `room_rates` false
   does not take the search worker. This needs `mcp>=2.3.0`.
 - **Guide.** The server instructions hold only the load-bearing rules. The full
   operational guide is the `viajante://guide` resource (markdown) and the
@@ -1251,7 +1508,9 @@ and ambiguous or nonexistent DST times, stay unknown. `chronological` checks
 segment and selected-journey UTC order, including overlap. Optional
 `min_stay_days` and `max_stay_days` count local date differences between a
 journey arrival and the next journey departure from that same airport, including
-packaged journeys. Fewer than two journeys is unknown. They do not infer a stay after the final flight.
+packaged journeys. `min_stay_hours` checks elapsed time in UTC over each of
+these intervals. A calendar day can span fewer or more than 24 hours.
+Fewer than two journeys is unknown. No stay is inferred after the final flight.
 `travel_start`/`travel_end` still bound query departure dates; `arrive_before`
 and `depart_after` still test the existing local-clock bounds. Chronology
 alone does not prove connection protection, immigration requirements or

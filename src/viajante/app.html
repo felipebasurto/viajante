@@ -42,6 +42,41 @@ main { display: grid; gap: 14px; min-width: 0; }
 .query-head { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
 .route { font-weight: 600; font-size: 13px; padding: 4px 11px; border-radius: 999px; background: var(--ink); color: var(--card); }
 .query-head .count { margin-left: auto; font-size: 13px; }
+.query-head .partial { color: color-mix(in srgb, var(--one-stop) 65%, var(--ink)); }
+.partial summary { cursor: pointer; font-weight: 600; }
+.partial[open] { flex-basis: 100%; }
+.partial[open] summary { margin-bottom: 4px; }
+.partial p { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+@media (max-width: 430px) {
+  .query-head:has(.partial) .dates { order: 1; flex-basis: 100%; font-size: 13px; }
+}
+
+.compare { width: 100%; table-layout: fixed; border-spacing: 0; font-size: 13px; text-align: right; }
+.compare caption { text-align: left; color: var(--muted); font-size: 12px; }
+.compare th, .compare td { padding: 7px 8px; overflow-wrap: anywhere; }
+.compare th:first-child { text-align: left; width: 32%; }
+.compare th:last-child { width: 17%; }
+.compare thead { color: var(--muted); font-size: 12px; }
+.compare thead th { font-weight: 500; vertical-align: bottom; }
+.compare tbody tr:first-child > * { border-top: 1px solid var(--line); }
+.compare tbody tr:first-child { position: relative; }
+.compare button {
+  display: flex; align-items: center; gap: 7px; width: 100%; padding: 0;
+  font: inherit; color: inherit; text-align: left; border: 0; background: none; cursor: pointer;
+}
+.compare button::before {
+  content: ""; flex: none; width: 5px; height: 5px; margin-left: 1px;
+  border: solid var(--accent); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+}
+.compare button[aria-expanded="true"]::before { transform: rotate(45deg); }
+.compare button::after { content: ""; position: absolute; inset: 0; }
+.compare button:focus-visible { outline: none; }
+.compare button:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+.compare button span { min-width: 0; overflow-wrap: anywhere; }
+.compare small { display: block; color: var(--muted); font-size: 11.5px; }
+.compare .detail { padding: 2px 0 10px; text-align: left; }
+@media (hover: hover) and (pointer: fine) { .compare tr:has(button):hover { background: var(--card); } }
+@media (max-width: 400px) { .compare th, .compare td { padding-inline: 4px; } }
 
 .card {
   position: relative;
@@ -93,6 +128,9 @@ a.card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .flight { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 6px 14px 10px; }
 .flight + .flight { border-top: 1px solid var(--line); margin-inline: 14px; padding-inline: 0; padding-top: 10px; }
+.interval { display: flex; align-items: center; gap: 8px; margin: 0 14px 4px; font-size: 12px; }
+.interval::before, .interval::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.interval b { font-weight: 600; }
 .end { display: grid; }
 .end.arr { text-align: right; }
 .clock { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; }
@@ -374,7 +412,7 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   }
 
   function renderOffer(offer, q, index) {
-    var url = offer.google_flights_url;
+    var url = offer.google_flights_url || q.google_flights_url;
     var card = cardShell(url, index);
     var legs = journeys(offer);
     var first = legs[0].segments[0];
@@ -387,7 +425,15 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     top.appendChild(el("span", "price num", offer.price_text));
     card.appendChild(top);
 
-    legs.forEach(function (leg) { card.appendChild(renderLeg(leg, legs.length > 1)); });
+    legs.forEach(function (leg, i) {
+      if (i === 1 && typeof offer.stay_minutes === "number") {
+        var interval = el("div", "interval");
+        interval.appendChild(el("span", "muted", "At destination"));
+        interval.appendChild(el("b", "num", hm(offer.stay_minutes) || "0m"));
+        card.appendChild(interval);
+      }
+      card.appendChild(renderLeg(leg, legs.length > 1));
+    });
 
     var stub = el("div", "stub");
     if (offer.flight_numbers && offer.flight_numbers.length) stub.appendChild(field("Flight", offer.flight_numbers.join(" · ")));
@@ -399,6 +445,71 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   }
 
   function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+
+  function renderComparison(row, currency) {
+    var comparison = row.pareto;
+    var table = el("table", "compare num");
+    table.setAttribute("aria-label", "Flight comparison");
+    var counts = [];
+    if (comparison.truncated) counts.push(comparison.entries.length + " of " + comparison.frontier_size + " trade-offs");
+    if (comparison.excluded_count) counts.push(comparison.excluded_count + " not compared");
+    if (counts.length) table.appendChild(el("caption", "", counts.join(" · ")));
+    var head = table.createTHead().insertRow();
+    var packaged = row.query.trip === "rt" || row.query.trip === "multi";
+    var byStay = (comparison.criteria || []).indexOf("stay_minutes") >= 0;
+    ["Flight", "Fare" + (currency ? " · " + currency : ""), byStay ? "Stay" : "Duration", packaged ? "Max stops" : "Stops"].forEach(function (name) {
+      var th = el("th", "", name);
+      th.scope = "col";
+      head.appendChild(th);
+    });
+
+    function number(value) { return value.toLocaleString("en", { maximumFractionDigits: 3 }); }
+    function metric(line, text, delta, format) {
+      var cell = line.insertCell();
+      cell.textContent = text;
+      if (delta) cell.appendChild(el("small", "", (delta > 0 ? "+" : "−") + format(Math.abs(delta))));
+    }
+
+    comparison.entries.forEach(function (entry, i) {
+      var offer = entry.offer || (row.offers || []).find(function (candidate) {
+        return entry.evidence_id && candidate.evidence && candidate.evidence.evidence_id === entry.evidence_id;
+      });
+      var body = table.createTBody();
+      var line = body.insertRow();
+      var name = el("th");
+      name.scope = "row";
+      line.appendChild(name);
+      if (offer) {
+        var toggle = el("button");
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", "false");
+        var flights = (offer.flight_numbers || []).join(" ");
+        var label = flights || offer.airline || "Option " + (i + 1);
+        toggle.setAttribute("aria-label", [offer.airline, flights, offer.departure, "Option " + (i + 1)].filter(Boolean).join(" · "));
+        toggle.appendChild(el("span", "", label));
+        name.appendChild(toggle);
+        var detail = body.insertRow();
+        detail.hidden = true;
+        var cell = detail.insertCell();
+        cell.colSpan = 4;
+        cell.className = "detail";
+        toggle.addEventListener("click", function () {
+          if (!cell.firstChild) cell.appendChild(renderOffer(offer, row.query, 0));
+          detail.hidden = !detail.hidden;
+          toggle.setAttribute("aria-expanded", String(!detail.hidden));
+        });
+      } else {
+        name.textContent = "Option " + (i + 1);
+      }
+      if (i === 0) name.appendChild(el("small", "", "Reference"));
+      if (!byStay && typeof entry.stay_minutes === "number") name.appendChild(el("small", "", (hm(entry.stay_minutes) || "0m") + " stay"));
+      metric(line, number(entry.price), entry.price_delta, number);
+      if (byStay) metric(line, hm(entry.stay_minutes) || "0m", entry.stay_minutes_delta, hm);
+      else metric(line, hm(entry.duration_minutes), -entry.minutes_saved, hm);
+      metric(line, String(entry.stops_count), entry.stops_delta, number);
+    });
+    return table;
+  }
 
   // Lodging label from owned evidence only: the provider's class label, else the parsed kind.
   function lodgingLabel(offer) {
@@ -496,7 +607,7 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     return [row.resolved_place || q.location || "Query", party.filter(Boolean).join(" · ")];
   }
 
-  function renderQueries(data) {
+  function renderQueries(data, media) {
     var list = document.getElementById("queries");
     var rows = data.queries || [];
     var hotels = data.price_basis === "total_stay";
@@ -510,12 +621,22 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
       var head = el("header", "query-head");
       var title = hotels ? hotelHead(row, q) : flightHead(q);
       head.appendChild(el("span", "route", title[0]));
-      head.appendChild(el("span", "muted num", title[1]));
-      if (offers.length && typeof row.raw_count === "number" && row.raw_count > offers.length) {
-        head.appendChild(el("span", "muted count num", offers.length + " of " + row.raw_count));
+      head.appendChild(el("span", "muted num dates", title[1]));
+      if (row.page_errors && row.page_errors.length) {
+        var partial = el("details", "count partial");
+        partial.appendChild(el("summary", "", "Partial"));
+        row.page_errors.forEach(function (e) {
+          partial.appendChild(el("p", "", e.message || e.code));
+        });
+        head.appendChild(partial);
+      } else if (offers.length && typeof row.raw_count === "number" && row.raw_count > offers.length) {
+        head.appendChild(el("span", "muted count num", offers.length + " of " + row.raw_count + (row.pareto ? " offers" : "")));
       }
       section.appendChild(head);
 
+      if (!hotels && row.pareto && row.pareto.entries && row.pareto.entries.length) {
+        section.appendChild(renderComparison(row, data.currency));
+      }
       if (!offers.length) {
         var text = (row.empty_reason && REASON_TEXT[row.empty_reason]) || "No offers in this query.";
         if (row.error && row.error.message) text += " " + row.error.message;
@@ -523,7 +644,11 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
       }
       var filtered = ((row.applied && row.applied.chips) || []).some(function (chip) { return /^free_cancellation\b/.test(chip); });
       var draw = hotels
-        ? function (offer) { return renderHotel(offer, provider, data.currency, filtered); }
+        ? function (offer) {
+            var assets = media && media[offer.selection_id];
+            return renderHotel(assets ? Object.assign({}, offer, { link: assets.link, photos: assets.photos }) : offer,
+              provider, data.currency, filtered);
+          }
         : function (offer, i) { return renderOffer(offer, q, i); };
       var holder = section;
       if (hotels && offers.length) {
@@ -561,9 +686,9 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     }
   }
 
-  function render(data) {
+  function render(data, meta) {
     document.getElementById("waiting").hidden = true;
-    renderQueries(data);
+    renderQueries(data, meta && meta["viajante/hotelMedia"]);
   }
 
   function showWaiting(text) {
@@ -601,7 +726,7 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
       showWaiting("Search cancelled.");
     } else if (msg.method === "ui/notifications/tool-result") {
       var data = parseResult(msg.params);
-      if (data) render(data);
+      if (data) render(data, msg.params._meta);
     }
   });
 

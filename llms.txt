@@ -66,11 +66,27 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   the provider returned nothing): a pick that respects named requirements
   (`relaxed_requirements` lists any it relaxed), a varied shortlist, and
   highlights/tradeoffs from returned fields only. Additive; `offers` unchanged.
+  `pareto=true` adds fare, duration and stop trade-offs from eligible cards
+  before `top`. Match each entry by evidence_id or use its embedded offer.
+  For trip=rt, outbound_after (local HH:MM), return_by (ISO date and time,
+  local or with offset) and min_stay_hours constrain a packaged round trip.
+  sort=stay orders by most stay_minutes between landing and departure.
+  With pareto=true and sort=stay, compare fare and stops with longer stays.
+  stay_minutes_delta measures time gained at the destination.
   nearby_days (default 0, off) adds nearby_dates: cheapest fare ±N days around
   the requested date, delta against that date, cheapest on the lowest day. Round
   trips shift both dates and keep the length. Same public date calendar as
   search_dates, one batch per query. Multi-city omits it. An unpriced day is not
   "no flights".
+- search_matrix plans origins × destinations × departure dates × optional nights.
+  query_budget=0 stays offline. A budget of 1–31 shops one page of trips. Use
+  next_cursor as cursor with the same axes and filters. Deltas are page-local.
+  Stop on blocks. Priced pages support incremental=true and default to compact.
+- find_meetup uses result_ids from search_flights or search_matrix pages with
+  incremental=true. Give max_arrival_gap_minutes. For round trips, min_shared_hours
+  measures overlap between the last arrival and the first departure back.
+- get_flight_details reopens a flight by evidence_id for a local UTC timeline.
+  Named access_minutes and egress_minutes are caller inputs. To refresh use recheck_offer.
 - search_dates: daily fares from start to end inclusive. Max 31 days.
 - search_flex: ±N around one date, then one shop. Not a date matrix.
 - search_explore: dest triage from a named origin. A metro code (MIL, NYC)
@@ -93,7 +109,9 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   dates comes back partial. A read does not evict stored searches.
 - search_trip: flights then hotels. Same currency. Default hotel source google.
 - search_split_tickets: opt-in separately ticketed itineraries from real one-way quotes (hub self-transfer for a one-way route; mixed one-ways for trip=rt). Capped extra searches. Not protected: a missed connection between tickets is not rebooked, bags may need re-checking. Total is null across currencies; no FX.
-- lookup_airports: offline city, IATA, or metro lookup. Does not pick a hub.
+- lookup_airports: offline city, IATA, or metro lookup. With radius_km give one
+  airport or LAT,LON. scheduled_only requires scheduled service in a dated
+  snapshot. It proves nothing about route availability.
 - recheck_offer: one fresh Google Flights search (never cached) that matches an earlier
   offer by flight numbers and departure times. Outcomes: same_price, price_changed,
   not_found, multiple_matches (no pick, no verdict), incomplete_identity (no search
@@ -115,16 +133,21 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   named instant (an explicit offset is UTC; a naive time is local at the arrival
   airport). chronological checks owned segment instants in that order.
   min_stay_days and max_stay_days use owned dates between journeys; one journey
-  is unknown. Unknown never becomes pass.
+  is unknown. min_stay_hours checks elapsed hours in UTC between journeys.
+  Unknown never becomes pass.
 - plan_stay_blocks: local grouping of consecutive nights with the same people.
 - split_stay_costs: local per-person split of named stay totals. No FX.
 - verify_answer: flags amounts, codes, dates, and links in a draft reply that no
-  search in this process returned.
+  search in this process returned. With evidence_id it checks only that flight,
+  including exact amounts, routes, clocks and flight numbers. Inspect checked_kinds.
 - search_flights accepts query_budget (1–31 public one-way queries) and adaptive_days
   (0–15 either side). Read coverage.scope.unsearched_queries for missing candidates.
-  On flights and hotels, incremental=true requests a result_id. Repeat the same
-  search with since_result for JSON Patch or a full reply. See get_guide.
+  On flights and hotels, compact=true shortens results and keeps selection IDs.
+  Use get_hotel_details(selection_id) for stored property links and descriptions.
+  incremental=true requests a result_id. Repeat the same search and compact
+  setting with since_result for JSON Patch or a full reply. See get_guide.
 - combine_flights joins 2–6 ordered {result_id, query_index} one-way quotes locally.
+  `pareto=true` compares total fare with elapsed time including connections.
   Separate tickets are unprotected. Check original offers with validate_itinerary.
 - get_travel_memory reads historical snapshots saved by an explicit remember_hours
   (1–168) on a named watch_price run. Check observed_at and expires_at.

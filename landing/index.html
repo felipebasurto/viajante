@@ -353,6 +353,33 @@ h1 {
   border-bottom-left-radius: 6px;
 }
 
+.arrival-options {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-variant-numeric: tabular-nums;
+}
+.arrival-options legend { padding: 0 0 8px; font-weight: 600; }
+.arrival-options label {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  background: var(--soft);
+  border-radius: 14px;
+  cursor: pointer;
+}
+.arrival-options input { margin: 0; width: 18px; height: 18px; accent-color: var(--accent); }
+.arrival-options label:has(:checked) { background: var(--mark); color: var(--t-muse); }
+.arrival-options span { display: none; grid-column: 2 / -1; font-size: 15px; }
+.arrival-options :checked ~ span { display: block; }
+.arrival-options b { font-size: 21px; font-weight: 600; }
+.arrival-source { margin: 0; color: var(--muted); font-size: 14px; }
+
 .steps {
   display: grid;
   gap: 9px;
@@ -587,33 +614,30 @@ h1 {
       <p>Any language. Name the airports and the currency, or it will ask.</p>
     </div>
     <div class="mock">
-      <p class="bubble me">Cheapest nonstop from JFK to LHR on December 10?</p>
+      <p class="bubble me">We fly from MAD and BCN. Which nonstop flights to LHR next Friday land within an hour of each other? Show both fares in EUR.</p>
       <p class="bubble me">Which week in March is cheapest from GRU to JFK?</p>
       <p class="bubble me">Hotels in Tokyo for two adults, November 18 to 21, priced in JPY, free cancellation.</p>
       <p class="bubble me">Where can I fly from NRT in December? Tell me which places came back without a price.</p>
     </div>
   </section>
 
-  <section class="block reveal">
+  <section class="block reveal" id="meetup">
     <div class="intro">
-      <h2>Flights.</h2>
-      <p>Give a route and dates. Each row comes back with its fields and a link to the search it came from.</p>
+      <h2>Land five minutes apart.</h2>
+      <p>One friend flies from Madrid, the other from Barcelona. Change the arrival limit to compare pairs of flights to Heathrow using the same 19 offers.</p>
+      <p><a href="https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#match-arrivals-from-different-origins">Run the two-search demo</a></p>
     </div>
     <div class="mock">
-      <div class="bubble me">Find a seven-night round trip from BOS to LHR, departing between November 1 and November 30, 2026. Compare the departure dates.</div>
-      <ul class="steps">
-        <li>Searched departure dates from November 1 to 30</li>
-        <li>Read the status of each search</li>
-        <li>Checked the reply against the rows</li>
-      </ul>
-      <div class="result">
-        <p class="label">Rows, fields as returned</p>
-        <div class="fields">
-          <span>price</span><span>currency</span><span>stops</span><span>duration</span><span>departs</span><span>arrives</span>
-        </div>
-        <span class="lnk">Open the search for November 12</span>
-      </div>
-      <div class="bubble bot">Here are the departure dates and the price each one returned. Each date links to its search.</div>
+      <fieldset class="arrival-options">
+        <legend>Maximum gap between arrivals</legend>
+        <label><input type="radio" name="gap" value="180">3 hours <b>€80</b>
+          <span>MAD 18:15 · €43<br>BCN 20:05 · €37<br>110 minutes apart</span></label>
+        <label><input type="radio" name="gap" value="60">1 hour <b>€95</b>
+          <span>MAD 19:25 · €58<br>BCN 20:05 · €37<br>40 minutes apart</span></label>
+        <label><input type="radio" name="gap" value="30" checked>30 minutes <b>€112</b>
+          <span>MAD 18:15 · €43<br>BCN 18:20 · €69<br>5 minutes apart</span></label>
+      </fieldset>
+      <p class="arrival-source">Scheduled arrivals at LHR on 23 Feb 2027, UTC. Total for two separate tickets. Fares observed 29 Dec 2026 and subject to change.</p>
     </div>
   </section>
 
@@ -623,7 +647,7 @@ h1 {
       <p>Name the city, the dates, the guests and the currency. Free cancellation is the default. Ask for non-refundable stays if you want them.</p>
     </div>
     <div class="mock">
-      <div class="bubble me">Hotels in Tokyo from November 12 to November 16, 2026, for two adults. Use JPY and require free cancellation.</div>
+      <div class="bubble me">Hotels in Tokyo from November 12 to November 16, 2027, for two adults. Use JPY and require free cancellation.</div>
       <ul class="steps">
         <li>Searched hotels in Tokyo for two adults in JPY</li>
         <li>Kept stays whose card shows free cancellation</li>

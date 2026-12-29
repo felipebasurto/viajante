@@ -192,7 +192,7 @@ class PointsCliTests(unittest.TestCase):
         with patch("sys.stdout", buffer):
             code = main(["points", "--program", "aeroplan", "--points", "70000"])
         self.assertEqual(code, 0)
-        self.assertIn("MR -> aeroplan", buffer.getvalue())
+        self.assertTrue(buffer.getvalue().startswith("MR -> aeroplan"))
 
     def test_awards_help_does_not_invent_live_seats(self) -> None:
         buffer = io.StringIO()

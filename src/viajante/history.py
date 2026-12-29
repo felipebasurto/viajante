@@ -32,6 +32,7 @@ from itertools import islice
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from viajante.control import check_cancelled
+from viajante.defaults import ENV_RECORD, HISTORY_FILE, MAX_ENTRIES
 from viajante.flight_filters import OfferFilters
 from viajante.models import HotelQuerySuccess, QuerySuccess
 from viajante.runtime import package_version
@@ -44,14 +45,11 @@ from viajante.storage import (
     write_bytes_atomic,
 )
 
-ENV_RECORD = "VIAJANTE_PRICE_HISTORY"
-HISTORY_FILE = "price-history.jsonl"
 # Only an all-valid log can be rotated without checking for unknown rows.
 # Re-read and fingerprint the actual bytes: a different process can replace the file.
 _clean_log: Optional[tuple[bytes, int]] = None
 _last_series: Optional[tuple[tuple[object, ...], str]] = None
 _SERIES_CACHE_BYTES = 64 * 1024
-MAX_ENTRIES = 2000
 DEFAULT_OBSERVATION_LIMIT = 20
 SCHEMA_VERSION = 1
 FLIGHT_PROVIDER = "google-flights"

@@ -6,7 +6,7 @@ supported surface: the callables below, plus the report and query types. Other
 modules are internal.
 
 Callables: ``get_flights``, ``search_flights``, ``search_dates``, ``search_flex``,
-``search_explore``, ``search_hotels``, ``search_trip``, ``search_hidden_city``,
+``search_explore``, ``search_matrix``, ``search_hotels``, ``search_trip``, ``search_hidden_city``,
 ``get_hotel_details``, ``lookup_airports``, ``validate_itinerary``,
 ``compare_award``, ``load_award_offer``, ``transfer_paths``.
 
@@ -65,6 +65,7 @@ _EXPORTS: dict[str, str] = {
     "get_flights": "viajante.flights",
     "search_flights": "viajante.flights",
     "search_dates": "viajante.dates",
+    "search_matrix": "viajante.matrix",
     "search_flex": "viajante.dates",
     "get_hotel_details": "viajante.details",
     "search_explore": "viajante.explore",

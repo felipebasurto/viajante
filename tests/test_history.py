@@ -1255,7 +1255,7 @@ class CliTests(_State):
         err = io.StringIO()
         with (
             patch(
-                "viajante.history_cli.clear_history",
+                "viajante.history.clear_history",
                 side_effect=PermissionError(13, "denied", SECRET_PATH),
             ),
             contextlib.redirect_stderr(err),

@@ -9,16 +9,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
-from viajante.history import (
-    ENV_RECORD,
-    HISTORY_FILE,
-    MAX_ENTRIES,
-    clear_history,
-    price_history,
-    short_reason,
-)
+from viajante.defaults import ENV_RECORD, HISTORY_FILE, MAX_ENTRIES
 from viajante.storage import write_json_atomic
-from viajante.watch import list_watches, remove_watch, watch_price_tool
 
 HISTORY_EXAMPLES = f"""\
 Recording is off by default. Opt in for every search (CLI and MCP) with:
@@ -64,17 +56,15 @@ def add_parsers(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=HISTORY_EXAMPLES,
     )
-    history.add_argument("--kind", choices=("flight", "hotel"), default=None)
-    history.add_argument("--route", default=None, metavar="ORIGIN-DEST", help="e.g. JFK-LHR")
-    history.add_argument(
-        "--date", default=None, metavar="YYYY-MM-DD", help="A departure, return or stay date"
-    )
-    history.add_argument("--location", default=None, help="Hotel location as searched")
-    history.add_argument("--query-key", default=None, help="Exact query key from a prior listing")
-    history.add_argument("--currency", default=None, help="Only observations in this currency")
+    history.add_argument("--kind", choices=("flight", "hotel"))
+    history.add_argument("--route", metavar="ORIGIN-DEST", help="e.g. JFK-LHR")
+    history.add_argument("--date", metavar="YYYY-MM-DD", help="A departure, return or stay date")
+    history.add_argument("--location", help="Hotel location as searched")
+    history.add_argument("--query-key", help="Exact query key from a prior listing")
+    history.add_argument("--currency", help="Only observations in this currency")
     history.add_argument("--limit", type=int, default=20, help="Observations shown per series")
     history.add_argument("--clear", action="store_true", help="Delete the whole local log")
-    history.add_argument("--save", default=None, metavar="FILE", help="Write the JSON atomically")
+    history.add_argument("--save", metavar="FILE", help="Write the JSON atomically")
 
     watch = sub.add_parser(
         "watch",
@@ -83,13 +73,13 @@ def add_parsers(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=WATCH_EXAMPLES,
     )
-    watch.add_argument("name", nargs="?", default=None)
+    watch.add_argument("name", nargs="?")
     watch.add_argument("--list", action="store_true", help="List saved watches")
     watch.add_argument("--remove", action="store_true", help="Delete the named watch")
-    watch.add_argument("--kind", choices=("flight", "hotel"), default=None)
-    watch.add_argument("--params", default=None, metavar="JSON", help="search_* arguments to save")
-    watch.add_argument("--params-file", default=None, metavar="FILE")
-    watch.add_argument("--save", default=None, metavar="FILE", help="Write the JSON atomically")
+    watch.add_argument("--kind", choices=("flight", "hotel"))
+    watch.add_argument("--params", metavar="JSON", help="search_* arguments to save")
+    watch.add_argument("--params-file", metavar="FILE")
+    watch.add_argument("--save", metavar="FILE", help="Write the JSON atomically")
 
 
 def _emit(args: argparse.Namespace, payload: Mapping[str, Any]) -> None:
@@ -123,6 +113,8 @@ def _print_change(change: Mapping[str, Any] | None, currency: str) -> None:
 
 
 def run_history(args: argparse.Namespace) -> int:
+    from viajante.history import clear_history, price_history, short_reason
+
     if args.clear:
         try:
             valid, unreadable = clear_history()
@@ -178,6 +170,8 @@ def run_history(args: argparse.Namespace) -> int:
 
 
 def run_watch(args: argparse.Namespace) -> int:
+    from viajante.watch import list_watches, remove_watch, watch_price_tool
+
     try:
         if args.list or args.name is None:
             rows = list_watches()

@@ -3,79 +3,22 @@
 from __future__ import annotations
 
 import csv
-import marshal
 import math
 import unicodedata
-from dataclasses import dataclass
-from functools import lru_cache
-from typing import Mapping, Optional, Sequence, Tuple
+from dataclasses import dataclass, replace
+from functools import cache, lru_cache
+from sys import float_info, intern
+from typing import Iterable, Mapping, Optional, Sequence, Tuple
 
 # Passenger airports that should outrank general-aviation / municipal fields
 # when a city name matches several codes (London: LHR before BQH).
 _MAJOR_IATA = frozenset(
-    {
-        "AMS",
-        "ATH",
-        "BCN",
-        "BER",
-        "BRU",
-        "BUD",
-        "CDG",
-        "CPH",
-        "DUB",
-        "DUS",
-        "FCO",
-        "FRA",
-        "GVA",
-        "HAM",
-        "HEL",
-        "IST",
-        "LCY",
-        "LGW",
-        "LHR",
-        "LIS",
-        "LTN",
-        "LYS",
-        "MAD",
-        "MAN",
-        "MUC",
-        "MXP",
-        "NCE",
-        "ORY",
-        "OSL",
-        "PMI",
-        "PRG",
-        "STN",
-        "VIE",
-        "WAW",
-        "ZRH",
-        "ATL",
-        "BOS",
-        "DEN",
-        "DFW",
-        "EWR",
-        "IAD",
-        "IAH",
-        "JFK",
-        "LAX",
-        "LGA",
-        "MIA",
-        "ORD",
-        "SEA",
-        "SFO",
-        "YYZ",
-        "DXB",
-        "DOH",
-        "HKG",
-        "HND",
-        "ICN",
-        "NRT",
-        "PEK",
-        "PVG",
-        "SIN",
-        "SYD",
-        "CTS",
-    }
+    """
+    AMS ATH BCN BER BRU BUD CDG CPH DUB DUS FCO FRA GVA HAM HEL IST LCY
+    LGW LHR LIS LTN LYS MAD MAN MUC MXP NCE ORY OSL PMI PRG STN VIE WAW
+    ZRH ATL BOS DEN DFW EWR IAD IAH JFK LAX LGA MIA ORD SEA SFO YYZ DXB
+    DOH HKG HND ICN NRT PEK PVG SIN SYD CTS
+    """.split()
 )
 _QUERY_REWRITE = {
     "lisboa": "lisbon",
@@ -151,8 +94,13 @@ class Airport:
     city: str
     country: str
 
-    def to_dict(self) -> Mapping[str, str]:
-        payload = {
+    distance_km: Optional[float] = None
+    timezone: Optional[str] = None
+    scheduled_service: Optional[bool] = None
+    service_as_of: Optional[str] = None
+
+    def to_dict(self) -> Mapping[str, object]:
+        payload: dict[str, object] = {
             "iata": self.iata,
             "name": self.name,
             "city": self.city,
@@ -161,13 +109,18 @@ class Airport:
         metro = metro_of(self.iata)
         if metro is not None:
             payload["metro"] = metro
+        if self.distance_km is not None:
+            payload["distance_km"] = self.distance_km
+        if self.service_as_of:
+            payload.update(
+                timezone=self.timezone,
+                scheduled_service=self.scheduled_service,
+                service_source="OurAirports",
+                service_as_of=self.service_as_of,
+            )
         return payload
 
 
-_LOOKUP_ROWS: Optional[tuple[tuple[Airport, str, str, str], ...]] = None
-_BY_CODE: Optional[dict[str, Airport]] = None
-_BY_CITY: Optional[dict[str, tuple[Airport, ...]]] = None
-_BY_CITY_COUNTRY: Optional[dict[tuple[str, str], tuple[Airport, ...]]] = None
 NEARBY_MAX = 5
 
 
@@ -179,52 +132,27 @@ def _package_file(package: str, name: str):
     return files(package).joinpath(name)
 
 
-def _load_iata_airports() -> dict[str, Airport]:
-    """Load iata/name/city/country. Prefer the marshal blob; geo still uses airportsdata."""
-    cached = _package_file("viajante", "iata_rows.marshal")
-    try:
-        payload = marshal.loads(cached.read_bytes())
-        return {
-            code: Airport(iata=code, name=name or code, city=city, country=country)
-            for code, name, city, country in payload
-        }
-    except (FileNotFoundError, OSError, ValueError, TypeError, EOFError):
-        return _load_iata_airports_from_csv()
-
-
-def _load_iata_airports_from_csv() -> dict[str, Airport]:
-    """Read only the fields we publish. Skip DictReader and numeric columns."""
-    source = _package_file("airportsdata", "airports.csv")
-    by_code: dict[str, Airport] = {}
-    with source.open(encoding="utf-8", newline="") as handle:
-        reader = csv.reader(handle)
-        header = next(reader)
-        iata_i = header.index("iata")
-        name_i = header.index("name")
-        city_i = header.index("city")
-        country_i = header.index("country")
-        for raw in reader:
-            code = raw[iata_i]
-            if not code:
-                continue
-            name = raw[name_i] or code
-            by_code[code] = Airport(
-                iata=code,
-                name=name,
-                city=raw[city_i],
-                country=raw[country_i],
-            )
-    return by_code
-
-
+@cache
 def _by_code() -> dict[str, Airport]:
-    """Code → Airport. Does not build the city/name scan tables."""
-    global _BY_CODE
-    loaded = _BY_CODE
-    if loaded is None:
-        loaded = _load_iata_airports()
-        _BY_CODE = loaded
-    return loaded
+    """The bundled table has no header, quoting, tabs or newlines inside fields."""
+    import zlib
+
+    try:
+        table = _package_file("viajante", "iata_rows.tsv.gz").read_bytes()
+        lines = zlib.decompress(table, 16 + zlib.MAX_WBITS).decode().split("\n")  # gzip
+        rows = (line.split("\t") for line in lines)
+        return {
+            code: Airport(code, name or code, city, intern(country))
+            for code, name, city, country in rows
+        }
+    except (OSError, ValueError, zlib.error):
+        source = _package_file("airportsdata", "airports.csv")
+        with source.open(encoding="utf-8", newline="") as handle:
+            return {
+                r["iata"]: Airport(r["iata"], r["name"] or r["iata"], r["city"], r["country"])
+                for r in csv.DictReader(handle)
+                if r["iata"]
+            }
 
 
 def is_known_iata(code: str) -> bool:
@@ -232,27 +160,23 @@ def is_known_iata(code: str) -> bool:
     return len(text) == 3 and text.isalpha() and text in _by_code()
 
 
+@cache
 def _lookup_indexes() -> tuple[
-    tuple[tuple[Airport, str, str, str], ...],
+    tuple[tuple[Airport, str, str], ...],
     dict[str, Airport],
     dict[str, tuple[Airport, ...]],
 ]:
-    global _LOOKUP_ROWS, _BY_CITY
     by_code = _by_code()
-    if _LOOKUP_ROWS is None:
-        by_city: dict[str, list[Airport]] = {}
-        rows: list[tuple[Airport, str, str, str]] = []
-        for airport in by_code.values():
-            city_folded = _fold(airport.city)
-            name_folded = _fold(airport.name)
-            by_city.setdefault(city_folded, []).append(airport)
-            rows.append((airport, city_folded, name_folded, airport.iata.casefold()))
-        for airports in by_city.values():
-            airports.sort(key=_lookup_rank)
-        _BY_CITY = {city: tuple(airports) for city, airports in by_city.items()}
-        _LOOKUP_ROWS = tuple(rows)
-    assert _BY_CITY is not None
-    return _LOOKUP_ROWS, by_code, _BY_CITY
+    by_city: dict[str, list[Airport]] = {}
+    rows: list[tuple[Airport, str, str]] = []
+    for airport in by_code.values():
+        city = _fold(airport.city)
+        by_city.setdefault(city, []).append(airport)
+        rows.append((airport, city, _fold(airport.name)))
+    for group in by_city.values():
+        if len(group) > 1:
+            group.sort(key=_lookup_rank)
+    return tuple(rows), by_code, {city: tuple(group) for city, group in by_city.items()}
 
 
 def get_airport(code: str) -> Optional[Airport]:
@@ -260,36 +184,44 @@ def get_airport(code: str) -> Optional[Airport]:
     return _by_code().get(text)
 
 
-_GEO: Optional[dict[str, tuple[str, float, float]]] = None
-_GEO_REGIONS: Optional[frozenset[str]] = None
+@cache
+def _read_geography() -> tuple[dict[str, tuple[str, float, float]], dict[str, str]]:
+    """One CSV pass supplies locations and unambiguous keys for the service snapshot."""
+    from viajante._airport_service import COORDINATE_CORRECTIONS
 
-
-def _airport_geo_index() -> dict[str, tuple[str, float, float]]:
-    """IANA tz, lat, lon from the published CSV. Lazy; not paid at import."""
-    global _GEO
-    cached = _GEO
-    if cached is not None:
-        return cached
-    source = _package_file("airportsdata", "airports.csv")
     geo: dict[str, tuple[str, float, float]] = {}
+    identities: dict[str, str] = {}
+    source = _package_file("airportsdata", "airports.csv")
     with source.open(encoding="utf-8", newline="") as handle:
         reader = csv.reader(handle)
         header = next(reader)
-        iata_i = header.index("iata")
-        lat_i = header.index("lat")
-        lon_i = header.index("lon")
-        tz_i = header.index("tz")
+        iata, icao, country = (header.index(k) for k in ("iata", "icao", "country"))
+        identity_end = max(icao, country)
+        lat_i, lon_i, tz_i = (header.index(k) for k in ("lat", "lon", "tz"))
         for raw in reader:
-            code = raw[iata_i] if iata_i < len(raw) else ""
-            tz = raw[tz_i] if tz_i < len(raw) else ""
-            if not code or not tz:
+            if len(raw) <= iata or not (code := raw[iata]):
                 continue
+            if code in identities or len(raw) <= identity_end or len(raw[country]) != 2:
+                identities[code] = ""
+            else:
+                identities[code] = code + raw[icao] + raw[country]
             try:
-                geo[code] = (tz, float(raw[lat_i]), float(raw[lon_i]))
-            except (IndexError, TypeError, ValueError):
+                zone = raw[tz_i]
+                lat, lon = float(raw[lat_i]), float(raw[lon_i])
+            except (IndexError, ValueError):
                 continue
-    _GEO = geo
-    return geo
+            if zone and -90 <= lat <= 90 and -180 <= lon <= 180:
+                geo[code] = (intern(zone), lat, lon)
+    for key, (original, corrected) in COORDINATE_CORRECTIONS.items():
+        code = key[:3]
+        point = geo.get(code)
+        if identities.get(code) == key and point and point[1:] == original:
+            geo[code] = (point[0], *corrected)
+    return geo, identities
+
+
+def _airport_geo_index() -> dict[str, tuple[str, float, float]]:
+    return _read_geography()[0]
 
 
 def airport_geo(code: str) -> Optional[tuple[str, float, float]]:
@@ -331,23 +263,18 @@ def price_per_km(price: Optional[float], distance_km: Optional[int]) -> Optional
     return round(price / distance_km, 4)
 
 
+@cache
 def owned_tz_region_tokens() -> frozenset[str]:
     """IANA continent prefixes already published on owned airport rows.
 
     Built from ``tz`` (``Asia/Tokyo`` → ``asia``). Not a hand-made dest list.
     """
-    global _GEO_REGIONS
-    cached = _GEO_REGIONS
-    if cached is not None:
-        return cached
     tokens: set[str] = set()
     for tz, _, _ in _airport_geo_index().values():
         prefix, sep, _rest = tz.partition("/")
         if sep and prefix:
             tokens.add(prefix.casefold())
-    owned = frozenset(tokens)
-    _GEO_REGIONS = owned
-    return owned
+    return frozenset(tokens)
 
 
 def parse_exclude_regions(text: Optional[str]) -> Optional[Tuple[str, ...]]:
@@ -398,18 +325,14 @@ def dest_blocked_by_exclude_regions(
     return bool(matching_excluded_regions(code, exclude_regions))
 
 
+@cache
 def _by_city_country() -> dict[tuple[str, str], tuple[Airport, ...]]:
     """City+country → airports. Built from the code table; no city-name scan."""
-    global _BY_CITY_COUNTRY
-    cached = _BY_CITY_COUNTRY
-    if cached is None:
-        groups: dict[tuple[str, str], list[Airport]] = {}
-        for airport in _by_code().values():
-            if airport.city.strip():
-                groups.setdefault((airport.city, airport.country), []).append(airport)
-        cached = {key: tuple(rows) for key, rows in groups.items()}
-        _BY_CITY_COUNTRY = cached
-    return cached
+    groups: dict[tuple[str, str], list[Airport]] = {}
+    for airport in _by_code().values():
+        if airport.city.strip():
+            groups.setdefault((airport.city, airport.country), []).append(airport)
+    return {key: tuple(rows) for key, rows in groups.items()}
 
 
 def place_label_codes(label: str) -> Tuple[str, ...]:
@@ -503,10 +426,114 @@ def city_name_forms(name: str) -> tuple[str, ...]:
     return tuple(forms)
 
 
-def lookup_airports(query: str, *, limit: int = 20) -> Tuple[Airport, ...]:
+@cache
+def _service_index() -> dict[str, bool]:
+    """Join the snapshot only to unambiguous records in the installed catalogue."""
+    from viajante._airport_service import SCHEDULED, UNSCHEDULED
+
+    by_code = _by_code()
+    identities = _read_geography()[1]
+    result: dict[str, bool] = {}
+    for keys, flag in ((SCHEDULED, True), (UNSCHEDULED, False)):
+        for key in keys.split():
+            code = key[:3]
+            row = by_code.get(code)
+            if row and row.country == key[-2:] and identities.get(code) == key:
+                result[row.iata] = flag
+    return result
+
+
+def _radius_center(raw: str) -> tuple[float, float]:
+    """A metro code or an airport name is not a single geographic point."""
+    if "," in raw and "_" not in raw:
+        try:
+            lat, lon = (float(part) for part in raw.split(","))
+        except ValueError as exc:
+            raise ValueError("radius_km requires one airport IATA code or LAT,LON") from exc
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("LAT,LON must be within -90..90 and -180..180")
+        return lat, lon
+    geo = airport_geo(raw) if is_known_iata(raw) and not metro_members(raw) else None
+    if geo is None:
+        raise ValueError("radius_km requires one airport IATA code with coordinates or LAT,LON")
+    return geo[1], geo[2]
+
+
+@cache
+def _latitude_bands() -> dict[int, list[Airport]]:
+    bands: dict[int, list[Airport]] = {}
+    geo = _airport_geo_index()
+    for row in _by_code().values():
+        if location := geo.get(row.iata):
+            bands.setdefault(math.floor(location[1]), []).append(row)
+    return bands
+
+
+def _radius_candidates(latitude: float, radius_km: float) -> Iterable[Airport]:
+    # One degree of latitude alone spans over 111 km, even across the date line.
+    # Include the whole boundary bands and check each exact distance below.
+    span = radius_km / 111
+    south = math.floor(max(-90, latitude - span))
+    north = math.floor(min(90, latitude + span))
+    bands = _latitude_bands()
+    for band in range(south, north + 1):
+        yield from bands.get(band, ())
+
+
+def lookup_airports(
+    query: str, *, limit: int = 20, radius_km: Optional[float] = None, scheduled_only: bool = False
+) -> Tuple[Airport, ...]:
+    """Look up names or find airports within a great-circle radius of an IATA or LAT,LON."""
     raw = " ".join(query.split())
     if not raw:
         raise ValueError("airport query must not be blank")
+    if not isinstance(scheduled_only, bool):
+        raise ValueError("scheduled_only must be a boolean")
+    if type(limit) is not int or limit < 1:
+        raise ValueError("limit must be a positive integer")
+    if radius_km is None and not scheduled_only:
+        return _text_lookup(raw, limit)
+    if radius_km is not None and (
+        isinstance(radius_km, bool)
+        or not isinstance(radius_km, (float, int))
+        or not 0 <= radius_km <= float_info.max
+    ):
+        raise ValueError("radius_km must be a finite nonnegative number")
+    center = _radius_center(raw) if radius_km is not None else None
+    from viajante._airport_service import AS_OF
+
+    service = _service_index()
+    geo = _airport_geo_index()
+    candidates = (
+        _radius_candidates(center[0], radius_km)
+        if center is not None and radius_km is not None
+        else _text_lookup(raw, len(_by_code()))
+    )
+    matches: list[tuple[float, Airport]] = []
+    for row in candidates:
+        if scheduled_only and service.get(row.iata) is not True:
+            continue
+        distance = 0.0
+        if center is not None and radius_km is not None:
+            distance = great_circle_km(center, geo[row.iata][1:])
+            if distance > radius_km:
+                continue
+        matches.append((distance, row))
+    if center is not None:
+        matches.sort(key=lambda hit: (hit[0], hit[1].iata))
+    return tuple(
+        replace(
+            row,
+            distance_km=round(distance, 1) if center is not None else None,
+            timezone=geo[row.iata][0] if row.iata in geo else None,
+            scheduled_service=service.get(row.iata),
+            service_as_of=AS_OF,
+        )
+        for distance, row in matches[:limit]
+    )
+
+
+def _text_lookup(raw: str, limit: int) -> Tuple[Airport, ...]:
     needle = canonical_city_name(raw)
     if len(needle) == 3 and needle.isalpha():
         by_code = _by_code()
@@ -516,7 +543,7 @@ def lookup_airports(query: str, *, limit: int = 20) -> Tuple[Airport, ...]:
         members = metro_members(needle)
         if members:
             return tuple(by_code[code] for code in members)[:limit]
-    if len(needle) <= 80 and type(limit) is int and 0 < limit <= 50:
+    if len(needle) <= 80 and limit <= 50:
         return _recent_lookup(needle, limit)
     return _lookup_name(needle, limit)
 
@@ -539,9 +566,8 @@ def _lookup_name(needle: str, limit: int) -> Tuple[Airport, ...]:
     extra_hits.sort(key=_lookup_rank)
     other_hits = [
         airport
-        for airport, city_folded, name_folded, iata_folded in rows
-        if airport.iata not in taken
-        and (needle in city_folded or needle in name_folded or needle == iata_folded)
+        for airport, city_folded, name_folded in rows
+        if airport.iata not in taken and (needle in city_folded or needle in name_folded)
     ]
     other_hits.sort(key=_lookup_rank)
     return tuple((extra_hits + city_hits + other_hits)[:limit])

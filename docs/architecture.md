@@ -46,13 +46,16 @@ One library, three ways in:
 
 | Surface | Entry | Notes |
 | --- | --- | --- |
-| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_front.py` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 26 tools. |
-| CLI | `viajante <cmd>` → `cli.py` | Same searches, human tables, `--save` JSON. |
+| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_front.py` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 29 tools. |
+| CLI | `viajante <cmd>` → `cli_main.py` | Parse first, then load the requested command. Search actions live in `cli.py`. |
 | Library | names in `viajante.__all__`, including `get_flights` | `search_hotels` defaults to Booking. `search_hotel_rooms` and `search_split_tickets` are not package-level imports. |
 
 | MCP tool | CLI | What it is |
 | --- | --- | --- |
 | `search_flights` | `flights` | Shop one or more routes (one-way, packaged RT, multi-city). |
+| `search_matrix` | `matrix` | Plan airport pairs, dates and stays, then shop a bounded page. |
+| `find_meetup` | — | Synchronize arrivals and shared time from saved offers. |
+| `get_flight_details` | — | Reopen one offer with a UTC timeline and optional caller-supplied ground times. |
 | `get_hotel_details` | — | Stored hotel quote, plus an optional separate Skiplagged room quote. |
 | `search_dates` | `dates` | Cheapest fare per day across a window (≤31 days). |
 | `search_flex` | `flex` | Cheapest day in ±N around a date, then one shop. |
@@ -66,16 +69,16 @@ One library, three ways in:
 | `search_split_tickets` | `flights --split-tickets` | Opt-in split tickets from real one-way quotes: a hub self-transfer or mixed one-ways (`split.py`). |
 | `search_hidden_city` | `hidden-city` | Skiplagged, opt-in, never mixed with Google evidence. |
 | `recheck_offer` | `recheck-offer` | One fresh Google Flights search matching an earlier offer by flight numbers and departure times: same price, price changed, not found, multiple matches, incomplete identity, or check failed (substituted only on request). |
-| `lookup_airports` | `airports` | Offline IATA lookup. |
+| `lookup_airports` | `airports` | Offline IATA or radius lookup with optional scheduled service. |
 | `compare_awards` | `awards` | Award offer vs cash: cents per point, transfer paths. |
 | `lookup_transfers` | `points` | Local card-to-program transfer table. |
 | `validate_itinerary` | — | Local constraint check of selected offers. |
 | `plan_stay_blocks` | — | Local roster-to-stay blocks for consecutive nights with the same people. |
 | `split_stay_costs` | — | Local cost split per stay and person-night, with exact allocated cents. |
-| `verify_answer` | — | Local check of a draft reply against the search ledger. |
+| `verify_answer` | — | Check a draft against the ledger or one flight by evidence ID. |
 | `price_history` | `history` | Local read of the opt-in observation log: per-query, per-currency facts. |
 | `watch_price` | `watch` | Re-run one saved flight/hotel search on demand; change vs the last observation. |
-| `combine_flights` | — | Exact top-k unprotected paths through ledger-backed one-way offers. |
+| `combine_flights` | — | Exact top-k or fare and elapsed-time frontier through ledger-backed one-way offers. Separate tickets are unprotected. |
 | `get_travel_memory` | — | Local read of unexpired historical watch snapshots. |
 | `get_guide` | — | Task index, focused call templates or the full `viajante://guide` resource. |
 
@@ -92,9 +95,14 @@ claim check or offer lookup builds its index on the snapshot. Only the last 20
 ledger slots count as evidence, even when a replay entry outlives its slot.
 `watch_price` and `recheck_offer` bypass this replay cache for fresh searches.
 
-Opt-in `incremental` flight and hotel searches attach an opaque ID and a
+For flights and hotels, `compact.py` projects a detached copy after the search.
+The cache and ledger share the full snapshot across both formats. Hotel links
+and the first photo go in `_meta["viajante/hotelMedia"]` keyed by selection ID.
+They stay outside the model's JSON and the patch document.
+
+Opt-in `incremental` searches attach one opaque ID per requested format and a
 digest of the replay key to that same snapshot. A `since_result` call must
-match both the tool and the digest before any provider work. An unchanged
+match the tool, digest and format before any provider work. An unchanged
 replay needs no copy of the offer tree. A fresh comparison uses JSON Patch
 with a full document fallback above 512 operations or when the patch costs
 at least as many bytes. The ledger always retains the full evidence.
@@ -283,6 +291,27 @@ clock; keep the top N. Then it stamps:
   [usage](usage.md). It is built from the same parsed cards before the
   requirement filters, so a relaxation can be reported; it never changes
   `offers`.
+- `flight_time.py` checks round-trip endpoints and departure dates against
+  the two requested journeys. It resolves segment instants in UTC before
+  computing `stay_minutes`. The segment evidence already identifies the
+  interval, so this derived field stays outside the evidence ID. Time bounds
+  apply in the shared offer pool before package ranking and calendar pricing.
+- `pareto` is opt-in. The comparison uses only eligible fares, including
+  the rest of the filtered package pool past the ordinary ranking prefix.
+  Scan distinct (price, minutes, stops) triples in ascending order. A previous
+  row dominates the next one if any equal or lower stop count already has a
+  duration at least as short. The scan retains one minimum per stop count.
+  For `sort=stay`, the same scan minimizes negated stay minutes. Keep
+  journey duration separate so `minutes_saved` continues to refer to travel.
+  The selected examples get the same URL and evidence stamps as listed offers.
+
+For `combine_flights`, a later first departure shortens every continuation
+ending at the same instant. Among paths that can take the same next ticket,
+keep only the price and first-departure frontier. At most one prefix per
+distinct first departure survives. Paths ending on different tickets must
+stay separate until their connection windows are checked. The final merge
+uses actual elapsed time in UTC. Counts include every feasible path even
+when the display keeps only the frontier.
 
 ### 6. Failures are typed
 
@@ -363,6 +392,48 @@ Machine-readable schema: the mcp SDK (the supported floor is 2.3.0; the 1.x line
 model with `extra="allow"`, so tool-specific keys stay in the structured result.
 `lookup_airports` keeps its bare list return and has no output schema (a list
 cannot carry top-level fields without breaking its shape).
+
+## Flight matrix and local joins
+
+The [research notes](research-flight-tools.md) describe the alternatives and
+the reproducible scale test. `matrix.py` indexes origins by metro or airport
+and keeps a cumulative route count per destination. Dividing a cell index
+by the route count selects a date pair. A binary search locates the
+destination, then the origin index skips the excluded members of its metro.
+Memory grows with the airports, valid date pairs and page size. A local
+preview creates no flight queries. A priced page runs through the public flight runner
+with normal retry, package, cooldown, cancellation and deadline semantics.
+
+A versioned digest of the normalized axes and filters identifies a plan.
+The cursor holds the next unseen offset and any earlier blocked or deadline
+rows that still need a result. Its checksum detects mismatches. It conveys
+no authority and stores no prices, timestamps, proxy or provider tokens.
+A smaller page drains deferred indices first. Partial offers remain visible
+with their page errors. A cancellation discards the in-flight response and
+the previous cursor remains usable. A request interrupted after dispatch
+can be sent again. This is pagination, with no exactly-once delivery guarantee.
+
+`coverage.scope.outside_page_cells` counts cells absent from this response,
+including cells on earlier pages. It limits completeness even when the last
+cursor is null. A plan uses `stamp_local` and a page uses `stamp_search`.
+Cache and ledger entries hold the full page before optional projection.
+A patch baseline requires the exact same page and view. Resuming a cursor
+and reopening an evidence ID have different lifetimes.
+
+`meetup.py` checks party counts across pages, including origins outside
+the budget. It validates each ticket's endpoints, continuity, currency,
+query and UTC instants. For each destination, sweep arrival events in
+order. Maintain a min-heap of fares per origin and remove expired options.
+At a fixed last arrival each group's eligibility is independent. A cheaper
+selection ending earlier was already eligible at that earlier event.
+This finds a minimum sum without enumerating every group combination.
+A missing party prevents a match. Each result references its original parts.
+
+`flight_details.py` reads a detached offer. Local civil timestamps resolve
+through IANA zones and unique UTC instants. Connections stay within a single
+journey. `bound_claims.py` uses a field allowlist for a single offer, masking
+URLs and compound tokens before checking shorter ones. Neither the requested
+route nor a retrieval date can supply a missing segment fact.
 
 ## Dates, flex, explore
 
@@ -467,6 +538,24 @@ stay sums exactly. Uncovered roster nights are `unallocated_nights`; the
 tool does not price them.
 
 ## Money and geography
+
+Exact IATA lookups read the compressed UTF-8 table directly. The table
+stores code, name, city and country in tab-separated fields. Name searches
+build a separate index on demand. A single pass over the installed CSV
+provides coordinates, time zones and the identifiers used to check service.
+Radius searches visit latitude bands intersecting the requested circle
+and still test every candidate against the exact great-circle distance.
+
+The service index is generated offline from [OurAirports](https://ourairports.com/data/).
+Its snapshot date, source URL, digest and airportsdata version travel with
+the generated module. A unique IATA, ICAO and country must agree. For
+coordinates over 5 km apart the generated index prefers the OurAirports
+point only if the installed airport still matches the original key and
+position. This avoids overwriting a later catalogue fix. The threshold is
+a data reconciliation rule, independent of the requested search radius.
+Unmatched service remains unknown. Filtering and distance sorting use
+unrounded distances, with IATA as the tie-breaker.
+
 
 There is no home market. Currency is either named (`--currency` / MCP
 `currency`) or inferred from a named origin airport's country (`quote.py`:

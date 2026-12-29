@@ -22,7 +22,7 @@ If `viajante-mcp` says it needs the mcp extra, you are not in a checkout: use th
 
 Currency is `--currency` / MCP `currency`, or inferred from a **named** origin airport country (JFK USD, LHR GBP, NRT JPY, GRU BRL). Google and Booking hotels require currency; opt-in Skiplagged hotels default to USD. If origin, dest, country, or currency is unproven (several airports, “Europe”, two currencies), ask or error. Do not invent IATA, `gl`, ISO 4217, fares, typicals, tokens, bag fees, or via lists. Viajante does not convert.
 
-Flags: `src/viajante/cli.py` (`viajante <cmd> --help`). MCP parameters: `src/viajante/mcp_handlers.py` (the client schema is copied from those signatures). This skill is not argparse. On `get_flights` / `search_flights` the airline filters are `alliances` and `exclude_alliances`; MCP and the CLI call them `alliance` and `exclude_alliance` (`--alliance`, `--exclude-alliance`).
+Flags: `src/viajante/cli_main.py` (`viajante <cmd> --help`). MCP parameters: `src/viajante/mcp_handlers.py` (the client schema is copied from those signatures). This skill is not argparse. On `get_flights` / `search_flights` the airline filters are `alliances` and `exclude_alliances`; MCP and the CLI call them `alliance` and `exclude_alliance` (`--alliance`, `--exclude-alliance`).
 
 ## Dates
 

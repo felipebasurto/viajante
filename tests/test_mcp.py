@@ -1117,6 +1117,7 @@ class McpServerImportTests(unittest.TestCase):
                 "get_runtime_info",
                 "search_flights",
                 "get_hotel_details",
+                "search_matrix",
                 "search_dates",
                 "search_flex",
                 "search_explore",
@@ -1130,6 +1131,8 @@ class McpServerImportTests(unittest.TestCase):
                 "compare_awards",
                 "lookup_transfers",
                 "combine_flights",
+                "find_meetup",
+                "get_flight_details",
                 "validate_itinerary",
                 "recheck_offer",
                 "plan_stay_blocks",
@@ -1174,7 +1177,7 @@ class McpServerImportTests(unittest.TestCase):
                     continue
                 signature = inspect.signature(function)
                 named = {param: object() for param in signature.parameters}
-                if name in {"get_hotel_details", "watch_price"}:
+                if name in {"get_hotel_details", "watch_price", "search_matrix"}:
                     response = {"owned": True}
                     with patch(
                         "viajante.mcp_server.run_mcp_tool",

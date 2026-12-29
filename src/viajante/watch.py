@@ -160,8 +160,8 @@ def save_watch(name: str, kind: str, params: Mapping[str, Any]) -> dict:
         raise ValueError("watch name must be 1-64 letters, digits, '.', '_' or '-'")
     if kind not in _TOOLS:
         raise ValueError("kind must be flight or hotel")
-    if "since_result" in params or "incremental" in params:
-        raise ValueError("watch params cannot include since_result or incremental")
+    if {"since_result", "incremental", "compact"}.intersection(params):
+        raise ValueError("watch params cannot include since_result or incremental or compact")
     if "proxy" in params:
         raise ValueError("params.proxy is not stored in a watch; it may carry credentials")
     try:

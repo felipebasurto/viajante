@@ -143,7 +143,7 @@ class BenchReportTests(unittest.TestCase):
 
 class BenchCliTests(unittest.TestCase):
     def test_cli_wires_to_run_bench(self) -> None:
-        with patch("viajante.cli.run_bench", return_value=0) as bench:
+        with patch("viajante.bench.run_bench", return_value=0) as bench:
             code = main(["bench"])
         self.assertEqual(code, 0)
         bench.assert_called_once_with()

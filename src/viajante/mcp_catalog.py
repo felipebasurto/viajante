@@ -23,7 +23,7 @@ _ROSTER = {"<date>": ["<person>"]}
 _PICK = {"evidence_id": "<offer.evidence.evidence_id>"}
 
 USES = {
-    "lookup_airports": Use("Resolve a city or IATA code to airports.", {"query": "<city>"}),
+    "lookup_airports": Use("Find airports by city, IATA code or radius.", {"query": "<city>"}),
     "search_explore": Use(
         "Discover destinations when only the origin is known.",
         {"origin": "<origin>", "start": "<date>"},
@@ -39,6 +39,27 @@ USES = {
         {"home_airports": ["<origin>"], "currency": "<currency>"},
         ("search_deals",),
     ),
+    "search_matrix": Use(
+        "Plan routes, dates and stay lengths, then shop a bounded page.",
+        {
+            "origins": ["<origin>"],
+            "destinations": ["<destination>"],
+            "start": "<date>",
+            "end": "<last_date>",
+            "nights": [2, 3],
+        },
+        ("search_dates", "search_flights"),
+    ),
+    "find_meetup": Use(
+        "Match groups arriving from different origins at one airport.",
+        {"result_ids": ["<result_id>"], "max_arrival_gap_minutes": 90},
+        ("search_flights", "combine_flights"),
+    ),
+    "get_flight_details": Use(
+        "Read one stored flight and its UTC timeline offline.",
+        _PICK,
+        ("recheck_offer", "validate_itinerary"),
+    ),
     "search_dates": Use(
         "Get a fare calendar for a fixed route and explicit date range.",
         {"route": _PAIR, "start": "<date>", "end": "<last_date>"},
@@ -52,7 +73,7 @@ USES = {
     "search_flights": Use(
         "Get flight offers for named routes and travel dates.",
         {"routes": [_DAY]},
-        ("search_dates", "search_flex", "search_explore", "search_trip"),
+        ("search_dates", "search_flex", "search_explore", "search_trip", "search_matrix"),
     ),
     "search_trip": Use(
         "Shop flights and one hotel together for a trip total.",
@@ -174,9 +195,14 @@ USES = {
 
 # Other valid forms stay off the always-loaded tool list.
 _VARIANTS = {
+    "lookup_airports": {"radius": {"query": "<origin>", "radius_km": 100, "scheduled_only": True}},
+    "verify_answer": {"one_flight": {"answer": "<draft>", **_PICK}},
+    "search_matrix": {"shop_page": {**USES["search_matrix"].template, "query_budget": 3}},
+    "get_flight_details": {"ground_times": {**_PICK, "access_minutes": 45, "egress_minutes": 30}},
     "search_flights": {
         "round_trip": {"routes": [_PAIR + ":<date>:<later_date>"], "trip": "rt"},
         "keep_date_with_calendar": {"routes": [_DAY], "nearby_days": 2},
+        "fare_time_stops": {"routes": [_DAY], "pareto": True},
         "bounded_sample": {"routes": [_DAY], "query_budget": 3, "adaptive_days": 3},
         "start_replay": {"routes": [_DAY], "incremental": True},
         "changes": {"routes": [_DAY], "since_result": "<result_id>"},
@@ -191,7 +217,8 @@ _VARIANTS = {
     "manage_profile": {"read": {}, "clear": {"clear": ["max_price_per_km"]}},
     "search_split_tickets": {"mixed_one_ways": {"route": _DAY + ":<later_date>", "trip": "rt"}},
     "combine_flights": {
-        "batch": {"legs": [{"result_id": "<result_id>", "query_index": i} for i in range(2)]}
+        "batch": {"legs": [{"result_id": "<result_id>", "query_index": i} for i in range(2)]},
+        "fare_time": {**USES["combine_flights"].template, "pareto": True},
     },
     "search_hotels": {"batch": {"stays": [_STAY], "currency": "<currency>"}},
     "get_hotel_details": {
@@ -261,6 +288,9 @@ def matching_alternative(
 # A date or a name alone is ambiguous. Only distinctive sets of argument
 # names qualify, and each set must still fit the target handler's signature.
 _DISTINCT_INPUTS = {
+    "search_matrix": ({"origins", "destinations", "start", "end"},),
+    "get_flight_details": ({"evidence_id"},),
+    "find_meetup": ({"result_ids", "max_arrival_gap_minutes"},),
     "search_dates": ({"route", "start", "end"},),
     "search_flex": ({"route", "around", "flex"},),
     "search_explore": ({"origin", "start"}, {"origin", "month"}),

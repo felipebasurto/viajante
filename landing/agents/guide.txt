@@ -19,6 +19,13 @@ Tools (MCP names)
   get_guide(topic="choose") for a task index, or a tool name for its call template.
 - Resolve an ambiguous origin with lookup_airports. Use search_flights for a dated
   route such as JFK-LHR:2027-06-15. For a round trip use trip "rt" and ORIGIN-DEST:OUT:BACK.
+- Use lookup_airports with radius_km around a single airport or LAT,LON.
+  scheduled_only filters on dated scheduled service, independent of route availability.
+- Plan many routes, dates and stay lengths with search_matrix. A positive query_budget
+  shops one page of trips. Keep other inputs fixed to resume with next_cursor as cursor.
+- Use find_meetup for a common arrival airport and a maximum time gap. Pass result IDs
+  from search_flights or priced search_matrix pages with incremental=true.
+- Use get_flight_details with evidence_id to reopen a flight and its UTC timeline locally.
 - Use search_dates for daily fares in a date range, search_flex to shop the lowest
   priced day around a target date and search_explore for an open destination.
 - When the user gives a home airport and wants low fares, save it with manage_profile and
@@ -36,7 +43,7 @@ Tools (MCP names)
   plan_stay_blocks groups nights by occupants. split_stay_costs divides known totals.
 - price_history shows recorded changes. get_travel_memory reads saved historical quotes.
   watch_price with a name shops and records prices. With no arguments it lists watches.
-- Use verify_answer to check a draft reply against the evidence.
+- Use verify_answer to check a draft reply. Add evidence_id to check a single offer.
 
 Reading a result
 Every search tool except lookup_airports returns an envelope. Read these before any row:

@@ -5,16 +5,14 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import date
-from typing import Any, Iterable, Literal, Optional, Sequence, Tuple, TypeVar, Union, cast
+from typing import Any, Iterable, Optional, Sequence, Tuple, TypeVar, Union, cast
 
 from viajante.airports import get_airport, metro_members, metro_of, same_city_iata
 from viajante.models import FlightCabin, FlightLeg, FlightQuery, MultiCity, RoundTrip, Trip
-from viajante.models_common import MAX_STOPS_CHOICES
+from viajante.models_common import MAX_STOPS_CHOICES, normalize_trip_kind
+from viajante.models_common import TripKind as TripKind
 
 _ROUTE_SPEC_RE = re.compile(r"^[A-Za-z]{3}-[A-Za-z]{3}:")
-
-
-TripKind = Literal["one-way", "rt", "multi"]
 
 
 _T = TypeVar("_T", bound=Union[FlightQuery, RoundTrip, MultiCity])
@@ -34,29 +32,6 @@ _RT_DATES = re.compile(r"^(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$")
 
 
 _ONE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-_TRIP_ALIASES = {
-    "one-way": "one-way",
-    "oneway": "one-way",
-    "one_way": "one-way",
-    "rt": "rt",
-    "round-trip": "rt",
-    "round_trip": "rt",
-    "roundtrip": "rt",
-    "multi": "multi",
-    "multi-city": "multi",
-    "multi_city": "multi",
-    "multicity": "multi",
-}
-
-
-def normalize_trip_kind(trip: str) -> TripKind:
-    key = trip.strip().casefold().replace(" ", "-")
-    try:
-        return _TRIP_ALIASES[key]  # type: ignore[return-value]
-    except KeyError:
-        raise ValueError("trip must be 'one-way', 'rt', or 'multi'") from None
 
 
 def _trip_max_stops(trip: Trip) -> int:

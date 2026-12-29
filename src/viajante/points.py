@@ -8,14 +8,14 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from viajante.models import (
+from viajante.models_awards import (
     AwardCompareReport,
     AwardOffer,
     PlaybookStep,
     PointsBalance,
     TransferPath,
-    normalize_currency,
 )
+from viajante.models_common import normalize_currency
 from viajante.quote import resolve_quote_currency
 
 # Public 1:1 card-to-program partners. Ratios are not live availability.

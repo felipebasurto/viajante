@@ -6,18 +6,17 @@ from viajante.mcp_catalog import tool_index
 
 # Sent on every connection, so it carries only the rules a model must not miss.
 INSTRUCTIONS = """\
-Choose one starting tool. get_guide(topic="choose") lists tasks. Pass a tool name as
-topic for an argument template, filters and alternatives. Full rules at viajante://guide.
+get_guide(topic="choose") lists tasks. Use a tool name for templates. Rules at viajante://guide.
 
 Known route and dates → search_flights. Calendar → search_dates. Flexible date plus
 offers → search_flex. Open destination → search_explore. Flights + hotel → search_trip.
-Deals from home → search_deals.
-Hotels → search_hotels. With selection_id use get_hotel_details. Direct room rates
-by name or hotel_id → search_hotel_rooms. Avoid repeating searches a tool includes.
+Deals → search_deals. Many routes/dates → search_matrix (offline plan by default).
+Hotels → search_hotels. selection_id → get_hotel_details. Room rates → search_hotel_rooms.
 Also search_split_tickets for opt-in split quotes, combine_flights for existing one-way pools.
 Separate tickets are unprotected. With offer.evidence.evidence_id, validate_itinerary
 checks constraints offline and recheck_offer refreshes a fare. check_failed proves nothing.
-Read price trends from the local observation log. get_travel_memory reads past offers.
+get_flight_details reads a saved flight. find_meetup matches arrivals across origins.
+get_travel_memory reads past offers.
 watch_price with a name shops and writes. Never loop searches.
 
 Read the envelope first except on lookup_airports. Check status, completeness,
@@ -83,6 +82,7 @@ Tools: search_flights, search_dates, search_flex, search_explore,
 search_hotels, search_hotel_rooms, search_trip, lookup_airports, search_hidden_city,
 compare_awards, lookup_transfers, validate_itinerary, plan_stay_blocks,
 split_stay_costs, verify_answer, get_runtime_info.
+Also get_flight_details and find_meetup (offline), and search_matrix (offline at zero budget).
 Also combine_flights and get_travel_memory, both local reads that may run during a search.
 Also search_split_tickets (see Split tickets), a search that takes the one-search lock.
 Also recheck_offer, a search that takes the one-search lock (see Re-checking an offer).
@@ -106,7 +106,7 @@ Progress, cancel, deadline: a search tool sends notifications/progress only when
 client sends a progressToken; they are informational and the result is still the reply.
 Cancelling the request stops the search at its next checkpoint and frees the lock; a
 cancelled search is not cached, recorded as evidence, or counted toward a cooldown.
-deadline_seconds is an argument of search_flights, search_dates, search_flex,
+deadline_seconds is an argument of search_matrix, search_flights, search_dates, search_flex,
 search_explore, search_deals, search_hotels, search_trip and search_split_tickets. Passing it to
 search_hidden_city, search_hotel_rooms, recheck_offer, get_hotel_details or
 watch_price is invalid_parameter. VIAJANTE_MCP_DEADLINE_SECONDS bounds those five
@@ -137,12 +137,55 @@ packages. The first wave covers destinations then airport pairs. Follow-ups visi
 in order of observed seed fares. Retries can add requests. Up to 1024 candidates are allowed.
 Read coverage.scope.unsearched_queries as not_loaded. An incomplete sample proves no optimum.
 
-For search_flights and search_hotels, incremental=true adds result_id on cacheable success.
+For search_flights and search_hotels, compact=true shortens the response. The same search
+and full evidence back both formats. Keep the envelope, gaps and selection IDs. Use a
+flight's evidence_id for validation or a recheck. A missing flight link falls back to the
+query URL. Hotel links and thumbnails go to the MCP App via result _meta. Retrieve the
+stored quote and link with get_hotel_details(selection_id).
+
+For both tools and search_matrix pages, incremental=true adds a result_id on cacheable success.
+Keep the same compact setting for a patch. The two formats have different IDs.
 Repeat the same search with since_result set to that ID. A cached empty patch means the same
 snapshot, with no fresh shop. If patch is present, match base_result_id to the stored document,
 apply JSON Patch in order and replace cached and result_id from the reply. Otherwise use the
 full reply. IDs require the same process and one of the last 20 evidence slots. After expiry
 or restart, request another full baseline. Never apply a patch to a different result.
+
+For packaged round trips, search_flights accepts outbound_after (local HH:MM for the first
+departure), return_by (final arrival, ISO date and time with optional offset, otherwise
+local) and min_stay_hours. Bounds are inclusive. The deadline is fixed across nearby days.
+sort="stay" orders by longest stay_minutes, then fare, unknown last. This is the time between
+landing and return departure, including airport and transfer time. Missing or ambiguous
+times cannot prove a bound. These local filters run before top within the outbound limit.
+
+For fare, time and stop trade-offs, pass pareto=true to search_flights. Each query's
+pareto.entries adds distinct non-dominated combinations before ranking and top, using
+quoted fares without buffers. For packages use summed journey minutes and maximum stops
+per journey. Match evidence_id to offers or use the embedded offer. Ordinary offers stay
+unchanged. excluded_count counts eligible rows without enough comparable data.
+With sort="stay", pareto compares lower fare and fewer stops with longer stay_minutes.
+Read stay_minutes_delta relative to the first row. minutes_saved still measures travel.
+
+lookup_airports with radius_km takes a single airport or LAT,LON. Results include
+straight-line distance and dated scheduled_service. scheduled_only requires true.
+This says nothing about a particular route, seat or fare.
+
+search_matrix takes individual origins and destinations, inclusive start and end
+(up to 31 departure days), optional nights (round trips), depart_weekdays and
+return_weekdays (ISO 1–7). query_budget=0 plans locally. A positive budget (1–31)
+shops one page of trips. Return pages and retries can add HTTP requests. Reuse
+next_cursor as cursor only with the same plan. Deltas refer to that page's priced
+cells in one currency. No fare is implied for other cells. Stop on provider blocks.
+compact defaults to true. Use get_flight_details with a cell's evidence_id for
+the original offer and UTC timeline. access_minutes and egress_minutes add only
+the caller's ground-time scenario, per journey. No price refresh or transfer guarantee.
+
+find_meetup accepts result_ids from search_flights or priced search_matrix pages
+with incremental=true. Use 2–6 distinct origins, named airports and one currency.
+For round trips use matrix pages or separate search_flights calls per airport pair.
+Set max_arrival_gap_minutes. min_shared_hours uses the last arrival and first
+return departure in UTC. One match per airport among supplied offers only.
+Check coverage before quoting totals.
 
 combine_flights reads 2-6 ordered legs locally. Each leg is {result_id, query_index} from
 search_flights. Use a zero-based query_index when multiple queries were returned. Only priced
@@ -151,6 +194,11 @@ per leg. min_connection_minutes defaults to 180, max_connection_minutes is optio
 defaults to 5. Match parts by offer_index and evidence_id. Paths are limited to these offers.
 Separate tickets are unprotected. Recheck each fare and run validate_itinerary on original
 offers before claiming compliance.
+With pareto=true, combine_flights keeps trade-offs in total and elapsed_minutes including
+connection waits. Only the original offers arrays are inputs. For both tools, top limits
+the frontier after comparison. Read pareto.frontier_size and truncated. price_delta and
+minutes_saved are relative to the first displayed trade-off. Negative minutes_saved means
+a longer journey. A frontier is local to the evidence returned.
 
 ## The result envelope
 
@@ -181,6 +229,9 @@ Results are raw owned evidence, not a recommendation. You choose: read the
 payload, weigh price against duration, stops, clocks, and rating, and say why.
 Before replying, pass the draft to verify_answer; it flags amounts,
 currencies, codes, dates, and links no search in this process returned.
+Pass evidence_id to verify_answer to restrict a draft to one flight, including
+exact amounts and recognized routes, flight numbers and times. Inspect checked_kinds.
+No recognized claims fails in this mode. Free-form assertions remain unverified.
 verify_answer checks provenance, not link reachability, availability or room fit.
 Check get_runtime_info before searching; an npm MCP and a separate installed
 uv tool may execute different package versions. Do not assume uvx updates either.
@@ -379,8 +430,9 @@ missing segment, baggage, or fare facts. Pass legs in travel order.
 arrival_deadline and chronological read that order: arrival_deadline compares
 the final arrival with a named instant (an explicit offset is UTC, a naive time
 is local at the arrival airport) and chronological checks owned segment instants.
-min_stay_days and max_stay_days use owned dates between journeys; fewer than two
-journeys is unknown. Missing, ambiguous, and nonexistent civil times stay unknown.
+min_stay_days and max_stay_days use owned dates between journeys. min_stay_hours tests
+elapsed hours in UTC at each intervening airport. Fewer than two journeys is unknown.
+Missing, ambiguous, and nonexistent civil times stay unknown.
 
 ## Re-checking an offer
 
@@ -470,12 +522,14 @@ manage_profile saves home_airports, currency and default filters on this machine
 search_deals reads it; an argument named on the call wins. search_deals takes candidates
 from Explore and from rss feeds the user names. A feed only suggests a route and a date:
 its text is untrusted and its prices are ignored. Each candidate is then shopped once with
-a fresh one-adult economy search. verify=false keeps Explore's own fares (verified false).
+a fresh one-adult economy search. Overlapping windows share live checks by route and day.
+verify=false keeps Explore's own fares (verified false).
 new_deals passed every named filter; an unknown value never passes one. price_per_km is the
 fare over the great-circle km of every leg. below_typical_low_* compares with the low end of
 Google's own typical_range. drop_from_prior_low_pct needs an earlier observation in the local
 price log. A null means no owned basis, not "normal price". Never call a fare an error fare.
-since_last moves deals reported within seen_days (default 7) to skipped_seen, unless the fare
+Thresholds use amounts before rounding. since_last matches the actual departure date and
+moves deals reported within seen_days (default 7) to skipped_seen, unless the fare
 fell at least 10% below the reported one, and records the new ones. dry_run records nothing.
 coverage lists failed sources, filtered_out counts and unsearched routes (not_loaded).
 Do not call it in a loop. A schedule belongs to the user's own cron, launchd or routine.

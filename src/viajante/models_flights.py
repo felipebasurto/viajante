@@ -470,6 +470,7 @@ class FlightOffer:
     carry_on: Optional[int] = None
     evidence: Optional[OfferEvidence] = None
     completeness: Optional[EvidenceCompleteness] = None
+    stay_minutes: Optional[int] = None
 
     def __post_init__(self) -> None:
         _require_positive_amount(self.price, role="price")
@@ -551,6 +552,7 @@ class FlightOffer:
         _put_truthy(payload, "google_flights_url", self.google_flights_url)
         _put_present(payload, "checked_bags", self.checked_bags)
         _put_present(payload, "carry_on", self.carry_on)
+        _put_present(payload, "stay_minutes", self.stay_minutes)
         return payload
 
 
@@ -815,6 +817,65 @@ class Recommendation:
 
 
 @dataclass(frozen=True)
+class ParetoEntry:
+    offer: FlightOffer
+    duration_minutes: int
+    stops_count: int
+    price_delta: float
+    minutes_saved: int
+    stops_delta: int
+    stay_minutes_delta: Optional[int] = None
+
+    def to_dict(self, listed_ids: AbstractSet[str], currency: str) -> Mapping[str, object]:
+        evidence_id = self.offer.evidence.evidence_id if self.offer.evidence else None
+        data: dict[str, object] = {
+            "evidence_id": evidence_id,
+            "price": self.offer.price,
+            "duration_minutes": self.duration_minutes,
+            "stops_count": self.stops_count,
+            "price_delta": self.price_delta,
+            "minutes_saved": self.minutes_saved,
+            "stops_delta": self.stops_delta,
+        }
+        _put_present(data, "stay_minutes", self.offer.stay_minutes)
+        _put_present(data, "stay_minutes_delta", self.stay_minutes_delta)
+        if evidence_id is None or evidence_id not in listed_ids:
+            data["offer"] = self.offer.to_dict(currency)
+        return data
+
+
+@dataclass(frozen=True)
+class FlightFrontier:
+    compared_count: int
+    excluded_count: int
+    frontier_size: int
+    entries: Tuple[ParetoEntry, ...]
+    by_stay: bool = False
+
+    def map_offers(self, fn: Callable[[FlightOffer], FlightOffer]) -> FlightFrontier:
+        return replace(
+            self, entries=tuple(replace(entry, offer=fn(entry.offer)) for entry in self.entries)
+        )
+
+    def to_dict(self, listed_ids: AbstractSet[str], currency: str) -> Mapping[str, object]:
+        first = self.entries[0].offer.evidence if self.entries else None
+        return {
+            "criteria": [
+                "price",
+                "stay_minutes" if self.by_stay else "duration_minutes",
+                "stops_count",
+            ],
+            **({"maximize": ["stay_minutes"]} if self.by_stay else {}),
+            "compared_count": self.compared_count,
+            "excluded_count": self.excluded_count,
+            "frontier_size": self.frontier_size,
+            "truncated": len(self.entries) < self.frontier_size,
+            "reference_evidence_id": first.evidence_id if first else None,
+            "entries": [entry.to_dict(listed_ids, currency) for entry in self.entries],
+        }
+
+
+@dataclass(frozen=True)
 class QuerySuccess:
     query: Trip
     raw_count: int
@@ -829,6 +890,7 @@ class QuerySuccess:
     nearby_dates: Optional[NearbyDates] = None
     price_insight: Optional[PriceInsight] = None
     price_insight_error: Optional[Literal["markup_drift"]] = None
+    pareto: Optional[FlightFrontier] = None
     status: Literal["ok"] = field(init=False, default="ok")
 
     def __post_init__(self) -> None:
@@ -868,9 +930,12 @@ class QuerySuccess:
             payload["scope_bound"] = True
         if self.stops_compare is not None:
             payload["stops_compare"] = self.stops_compare.to_dict()
-        if self.recommendation is not None:
+        if self.recommendation is not None or self.pareto is not None:
             listed = {offer.evidence.evidence_id for offer in self.offers if offer.evidence}
-            payload["recommendation"] = self.recommendation.to_dict(listed, currency)
+            if self.recommendation is not None:
+                payload["recommendation"] = self.recommendation.to_dict(listed, currency)
+            if self.pareto is not None:
+                payload["pareto"] = self.pareto.to_dict(listed, currency)
         payload["price_insight"] = (
             self.price_insight.to_dict() if self.price_insight is not None else None
         )

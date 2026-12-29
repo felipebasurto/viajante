@@ -6,7 +6,6 @@ import re
 import sys
 from typing import Iterable, Optional, Sequence, Tuple
 
-from viajante.airports import lookup_airports
 from viajante.dates import (
     calendar_gap_line,
     format_sparkline,
@@ -14,7 +13,7 @@ from viajante.dates import (
     format_week_calendar,
 )
 from viajante.envelope import EMPTY_NOTES
-from viajante.flight_offers import FlightSort, _effective_cost
+from viajante.flight_offers import FlightSearchSort, FlightSort, _effective_cost
 from viajante.google_flights import google_flights_url
 from viajante.models import (
     AppliedHotelFilters,
@@ -43,7 +42,7 @@ from viajante.models import (
     TripSearchReport,
     format_money,
 )
-from viajante.models_flights import Recommendation
+from viajante.models_flights import FlightFrontier, Recommendation
 from viajante.models_split import MAX_OTHER_CURRENCY_ROWS, TIMING_UNPROVEN_NOTE, SplitReport
 from viajante.parsers import clock_minutes as _clock_minutes
 from viajante.trip import (
@@ -111,8 +110,17 @@ def _format_ranking_columns(offer: FlightOffer, currency: str) -> str:
     return f"{fare}{extra}"
 
 
+def _format_minutes(minutes: int) -> str:
+    return f"{minutes // 60}h{minutes % 60:02}m"
+
+
 def _format_offer_row(offer: FlightOffer, currency: str) -> str:
     times = f"{_format_clock(offer.departure)} -> {_format_clock(offer.arrival)}"
+    stay = (
+        f"  {_format_minutes(offer.stay_minutes)} at destination"
+        if offer.stay_minutes is not None
+        else ""
+    )
     return (
         f"  {_format_ranking_columns(offer, currency)}"
         f"{_format_typical(offer, currency)}"
@@ -120,7 +128,7 @@ def _format_offer_row(offer: FlightOffer, currency: str) -> str:
         f"{offer.duration or '?':<12} "
         f"{_format_stops_with_layover(offer):<16} {times:<18} "
         f"{_format_airline(offer.airline)}"
-        f"{_format_flight_numbers(offer.flight_numbers)}"
+        f"{_format_flight_numbers(offer.flight_numbers)}{stay}"
     )
 
 
@@ -134,6 +142,46 @@ def format_recommendation(recommendation: Recommendation, currency: str) -> str:
         lines.append(f"      + {'; '.join(entry.highlights)}")
         lines.append(f"      - {'; '.join(entry.tradeoffs)}")
     lines.extend(f"    Note: {note}" for note in recommendation.notes)
+    return "\n".join(lines)
+
+
+def format_frontier(frontier: FlightFrontier, currency: str) -> str:
+    def amount(value: float) -> str:
+        return f"{value:.3f}".rstrip("0").rstrip(".")
+
+    count = len(frontier.entries)
+    lines = [
+        f"  Pareto  {count} of {frontier.frontier_size} · {frontier.compared_count} compared"
+        + (f" · {frontier.excluded_count} incomplete" if frontier.excluded_count else "")
+    ]
+    if not count:
+        return lines[0]
+    stops = "Max stops" if len(frontier.entries[0].offer.legs) > 1 else "Stops"
+    show_stay = any(entry.offer.stay_minutes is not None for entry in frontier.entries)
+    primary, delta, secondary = (
+        ("Stay", "Δ stay", "Travel") if frontier.by_stay else ("Travel", "Δ time", "Stay")
+    )
+    extra_header = f"  {secondary:>7}" if show_stay else ""
+    lines.append(
+        f"   #  {currency:>9}  {'Δ fare':>9}  {primary:>7}  {delta:>8}  "
+        f"{stops:>9}{extra_header}  Departures / Flight"
+    )
+    for i, entry in enumerate(frontier.entries, 1):
+        offer = entry.offer
+        travel = _format_minutes(entry.duration_minutes)
+        stay = _format_minutes(offer.stay_minutes) if offer.stay_minutes is not None else "—"
+        main_time, extra_time = (stay, travel) if frontier.by_stay else (travel, stay)
+        extra_cell = f"  {extra_time:>7}" if show_stay else ""
+        fare_delta = "+" + amount(entry.price_delta) if i > 1 else "—"
+        difference = entry.stay_minutes_delta if frontier.by_stay else -entry.minutes_saved
+        time_delta = f"{difference:+}m" if i > 1 and difference is not None else "—"
+        clocks = " / ".join(_format_clock(leg.departure) for leg in offer.legs)
+        lines.append(
+            f"  {i:>2}  {amount(offer.price):>9}  {fare_delta:>9}  "
+            f"{main_time:>7}  {time_delta:>8}  "
+            f"{entry.stops_count:>9}{extra_cell}  {clocks}  {_format_airline(offer.airline)}"
+            f"{_format_flight_numbers(offer.flight_numbers)}"
+        )
     return "\n".join(lines)
 
 
@@ -328,18 +376,6 @@ def _print_offer_legs(offer: FlightOffer, query: Trip) -> None:
         print(f"    {label}  unknown")
 
 
-def _google_flights_url_for(
-    query,
-    *,
-    currency: str,
-    country: Optional[str] = None,
-    stored: Optional[str] = None,
-) -> Optional[str]:
-    if stored:
-        return stored
-    return google_flights_url(query, currency=currency, country=country)
-
-
 def _print_nearby_dates(grid: NearbyDates, currency: str) -> None:
     stay = f", {grid.nights} nights" if grid.nights else ""
     print(
@@ -397,7 +433,7 @@ def _print_day_scope(days) -> None:
         print("  scope_bound: public_page_outbound_limit 8")
 
 
-def _print_report(report, *, sort: FlightSort = "ranked") -> None:
+def _print_report(report, *, sort: FlightSearchSort = "ranked") -> None:
     any_success = False
     currency = report.currency
     for result in report.queries:
@@ -406,14 +442,14 @@ def _print_report(report, *, sort: FlightSort = "ranked") -> None:
             insight_line = format_price_insight(result.price_insight)
             if insight_line:
                 print(insight_line)
-        query_url = _google_flights_url_for(
-            result.query,
-            currency=currency,
-            stored=getattr(result, "google_flights_url", None),
+        query_url = getattr(result, "google_flights_url", None) or google_flights_url(
+            result.query, currency=currency
         )
         if isinstance(result, QuerySuccess):
             any_success = True
             _print_flight_limits(result)
+            if result.pareto is not None:
+                print(format_frontier(result.pareto, currency))
             if not result.offers:
                 print("  (no eligible offers)")
                 _print_google_flights_url(query_url, indent="  ")
@@ -440,7 +476,8 @@ def _print_report(report, *, sort: FlightSort = "ranked") -> None:
             _print_google_flights_url(query_url, indent="  ")
             if result.nearby_dates is not None:
                 _print_nearby_dates(result.nearby_dates, currency)
-    _print_best_pairs(report, sort)
+    if sort != "stay":
+        _print_best_pairs(report, sort)
     if any_success:
         print(VERIFY_BAGGAGE_LINE)
 
@@ -863,25 +900,6 @@ def _print_explore_report(report: ExploreReport) -> None:
         if row.stops_compare is not None:
             print(format_stops_compare(row.stops_compare, currency))
     print(VERIFY_BAGGAGE_LINE)
-
-
-def _print_airports(query: str) -> int:
-    try:
-        rows = lookup_airports(query)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    if not rows:
-        print("  (no airports)")
-        return 0
-    for row in rows:
-        city = row.city or "?"
-        country = row.country or "?"
-        metro = row.to_dict().get("metro")
-        print(
-            f"  {row.iata}  {row.name}  {city}  {country}" + (f"  metro {metro}" if metro else "")
-        )
-    return 0
 
 
 def _dates_exit_code(report: DateCalendarReport) -> int:

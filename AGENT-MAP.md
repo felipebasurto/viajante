@@ -13,9 +13,11 @@
 - Flight post-filters (clocks, layover, via, overnight, bag requirements): `src/viajante/flight_filters.py`
 - Google-side one-way options (superset bounds, the echo each needs): `src/viajante/flight_provider.py`; echo checks: `_verify_provider_echo` in `src/viajante/google_flights_public.py`
 - Offer normalization, LCC buffer, flight ranking, per-query recommendation: `src/viajante/flight_offers.py`
+- Opt-in Pareto comparison: `flight_frontier` in `src/viajante/flight_offers.py`, output in `src/viajante/models_flights.py`, separate-ticket paths in `src/viajante/combinations.py`
 - Google refusals the public page cannot verify (`GoogleFlightsUnsupported`, capability preflight, leg match) shared by the public and detail transports: `src/viajante/google_capabilities.py`
 - Flight evidence stamps (Google Flights URLs, offer evidence): `src/viajante/flight_evidence.py`
 - Round-trip / multi-city next-leg completion and package filters: `src/viajante/flight_packages.py`
+- Outbound and return bounds, elapsed time at destination: `src/viajante/flight_time.py`
 - Search loop, `search_flights`, or `get_flights`: `src/viajante/flights.py`; Google failure classification: `src/viajante/google_flights_public.py` (`classify_failure`)
 - Per-query `recommendation` algorithm (requirements, relaxation, score, shortlist): `src/viajante/recommend.py`; its output types and JSON: `src/viajante/models_flights.py`
 - Booking URL, chips, or DOM cards: `src/viajante/booking.py`
@@ -27,12 +29,13 @@
 - Shared provider cooldown state: `src/viajante/ratelimit.py`
 - Chromium session: `src/viajante/browser.py`
 - `--save` or the state directory: `src/viajante/storage.py`
-- Flags: `src/viajante/cli.py`; printed tables and exit codes: `src/viajante/cli_report.py`
+- Flags and dispatch live in `src/viajante/cli_main.py`, shared bounds in `src/viajante/defaults.py`, search actions in `src/viajante/cli.py`, tables and exit codes in `src/viajante/cli_report.py`.
 - `viajante feedback` (a prefilled GitHub issue link; no network call): `src/viajante/feedback.py`
 - Stdio / local HTTP MCP tools: `src/viajante/mcp_server.py` (descriptions, client-type overrides), `src/viajante/mcp_handlers.py` (parameters and defaults; the client schema is derived from these signatures)
 - Stdio entry that answers the MCP handshake before the SDK loads: `src/viajante/mcp_front.py`
 - MCP Apps results view for `search_flights` and `search_hotels` (`ui://viajante/results.html`): `src/viajante/app.html`; its wiring is in `mcp_server.py`
 - MCP incremental replies and ledger-backed flight combinations: `src/viajante/incremental.py`, `src/viajante/combinations.py`
+- Compact MCP flight and hotel results, including hotel media: `src/viajante/compact.py`
 - Public one-way query budgets: `src/viajante/adaptive.py`
 - Historical watch snapshots: `src/viajante/travel_memory.py`
 - MCP result envelope: `src/viajante/envelope.py`
@@ -53,7 +56,9 @@
 - Domain types or JSON keys: `src/viajante/models_common.py` (shared primitives, errors, evidence, coverage, the max-stops rule), `models_flights.py` (flight types and recommendation output), `models_split.py`, `models_dates_explore.py`, `models_hotels.py`, `models_trip.py`, `models_hidden_city.py`, `models_awards.py`, `models_stays.py`, `models_validation.py`; `models.py` only re-exports them
 - Same-route median from requested priced days: `src/viajante/typical.py`
 - Raw card text to numbers/enums: `src/viajante/parsers.py`
-- Offline IATA lookup and metro groups: `src/viajante/airports.py`
+- Offline IATA, metros and airport radius lookup use `src/viajante/airports.py`. Rebuild `src/viajante/_airport_service.py` with `scripts/build_airport_service.py`.
+- Budgeted flight matrix and CLI use `src/viajante/matrix.py` and `src/viajante/matrix_cli.py`. Reproduce planning scale and cursor replay with `scripts/bench_matrix.py`.
+- Meeting airport and stored flight timelines use `src/viajante/meetup.py` and `src/viajante/flight_details.py`. Design research is in [docs/research-flight-tools.md](docs/research-flight-tools.md).
 - Origin-country cash currency for Google `curr` (no FX): `src/viajante/quote.py`
 - Cheapest-per-day window and flex window: `src/viajante/dates.py`
 - Explore destinations from an origin: `src/viajante/explore.py`
@@ -66,7 +71,7 @@
 - Hotel finalist snapshot and separate room quote: `src/viajante/details.py`
 - Fresh re-check of an earlier flight offer: `src/viajante/recheck.py`
 - Offline stay blocks and per-person cost split: `src/viajante/stays.py`
-- MCP evidence ledger and `verify_answer`: `src/viajante/evidence.py`
+- MCP evidence ledger and `verify_answer` use `src/viajante/evidence.py`. Single-offer checks live in `src/viajante/bound_claims.py`.
 - Opt-in observation log, per-query trend, recording hooks: `src/viajante/history.py`
 - Saved on-demand `watch` and the `price_history` / `watch_price` tool bodies: `src/viajante/watch.py`; their CLI: `src/viajante/history_cli.py`
 - Home-airport deal search, its filters and seen state: `src/viajante/deals.py`; RSS/Atom route hints: `src/viajante/feeds.py`; saved profile: `src/viajante/profile.py`; their CLI: `src/viajante/deals_cli.py`

@@ -254,7 +254,7 @@ class CliTests(unittest.TestCase):
 
     def test_save_only_when_requested(self) -> None:
         with patch("viajante.cli.search_flights", return_value=_report()):
-            with patch("viajante.cli.write_json_atomic") as writer:
+            with patch("viajante.cli_main.write_json_atomic") as writer:
                 with patch("viajante.cli._print_report"):
                     main(["flights", ROUTE])
                 writer.assert_not_called()
@@ -1350,6 +1350,7 @@ class PublicApiTests(unittest.TestCase):
             "search_hotels",
             "search_trip",
             "search_dates",
+            "search_matrix",
             "search_flex",
             "search_explore",
             "lookup_airports",
@@ -1399,6 +1400,7 @@ class PublicApiTests(unittest.TestCase):
                 "load_award_offer",
                 "lookup_airports",
                 "search_dates",
+                "search_matrix",
                 "search_explore",
                 "search_flex",
                 "search_flights",
@@ -1987,14 +1989,14 @@ class HotelCliTests(unittest.TestCase):
 
     def test_save_only_when_requested(self) -> None:
         with patch("viajante.cli.search_hotels", return_value=_sample_hotel_report()):
-            with patch("viajante.cli.write_json_atomic") as writer:
+            with patch("viajante.cli_main.write_json_atomic") as writer:
                 main(["hotels", "Prague", "2026-12-04", "2026-12-07", "--currency", "CZK"])
                 writer.assert_not_called()
 
     def test_atomic_save(self) -> None:
         with patch("viajante.cli.search_hotels", return_value=_sample_hotel_report()):
             with patch(
-                "viajante.cli.write_json_atomic",
+                "viajante.cli_main.write_json_atomic",
                 wraps=write_json_atomic,
             ) as writer:
                 with tempfile.TemporaryDirectory() as tmp:
@@ -2497,6 +2499,27 @@ class IncompleteEvidencePrintTests(unittest.TestCase):
 
 
 class ModuleEntryTests(unittest.TestCase):
+    def test_local_commands_do_not_import_the_search_stack(self) -> None:
+        ran = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """import sys
+from viajante.cli_main import main
+for args in (["flights", "--help"], ["airports", "MAD"],
+             ["points", "--program", "avios", "--points", "100"]):
+    if main(args):
+        sys.exit(1)
+for name in ("flights", "hotels", "mcp_handlers", "google_flights"):
+    if "viajante." + name in sys.modules:
+        sys.exit("Unexpected import of " + name)
+""",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
     def test_python_dash_m_runs_the_same_cli(self) -> None:
         ran = subprocess.run(
             [sys.executable, "-m", "viajante", "--version"],

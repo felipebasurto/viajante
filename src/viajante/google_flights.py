@@ -681,26 +681,16 @@ class ChromeSweepClient:
         if len(jobs) == 1:
             job = jobs[0]
             return [self.post(job.url, data=job.data, headers=job.headers, timeout=timeout)]
-        out: list[SweepHttpResponse | None] = [None] * len(jobs)
-        sent = [False] * len(jobs)
-        control = current_control()
-        cancel_event = control.cancel if control is not None else None
-        try:
-            return list(
-                self._submit(
-                    self._apost_many(jobs, timeout, out, cancel_event, sent=sent),
-                    timeout=self._batch_timeout(len(jobs), timeout),
-                )
-            )
-        except SearchDeadline:
-            return _settle_batch(out, sent, jobs, deadline=True)
-        except FutureTimeout:
-            return _settle_batch(out, sent, jobs, deadline=False)
+        return self._send_batch(jobs, timeout, get=False)
 
     def get_many(self, urls: Sequence[str], *, timeout: float) -> list[SweepHttpResponse]:
         if not urls:
             return []
-        jobs = [SweepPost(url, "", {}) for url in urls]
+        return self._send_batch([SweepPost(url, "", {}) for url in urls], timeout, get=True)
+
+    def _send_batch(
+        self, jobs: Sequence[SweepPost], timeout: float, *, get: bool
+    ) -> list[SweepHttpResponse]:
         out: list[SweepHttpResponse | None] = [None] * len(jobs)
         sent = [False] * len(jobs)
         control = current_control()
@@ -708,7 +698,7 @@ class ChromeSweepClient:
         try:
             return list(
                 self._submit(
-                    self._apost_many(jobs, timeout, out, cancel_event, get=True, sent=sent),
+                    self._apost_many(jobs, timeout, out, cancel_event, get=get, sent=sent),
                     timeout=self._batch_timeout(len(jobs), timeout),
                 )
             )

@@ -10,10 +10,43 @@ import asyncio
 import json
 import shutil
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+
+EXPECTED = {
+    "combine_flights",
+    "compare_awards",
+    "find_meetup",
+    "get_flight_details",
+    "get_guide",
+    "get_hotel_details",
+    "get_runtime_info",
+    "get_travel_memory",
+    "lookup_airports",
+    "lookup_transfers",
+    "manage_profile",
+    "plan_stay_blocks",
+    "price_history",
+    "recheck_offer",
+    "search_dates",
+    "search_deals",
+    "search_explore",
+    "search_flex",
+    "search_flights",
+    "search_hidden_city",
+    "search_hotel_rooms",
+    "search_hotels",
+    "search_matrix",
+    "search_split_tickets",
+    "search_trip",
+    "split_stay_costs",
+    "validate_itinerary",
+    "verify_answer",
+    "watch_price",
+}
 
 ENVELOPE = {
     "status",
@@ -52,7 +85,25 @@ async def main() -> None:
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = (await session.list_tools()).tools
-            check(len(tools) == 26, f"expected 26 tools, got {sorted(t.name for t in tools)}")
+            names = {t.name for t in tools}
+            check(names == EXPECTED and len(tools) == len(EXPECTED), f"tool list: {sorted(names)}")
+            for tool in tools:
+                name, hints = tool.name, tool.annotations
+                check(tool.title and hints, f"{name} lacks title or annotations")
+                writes = name in {"watch_price", "search_deals", "manage_profile"}
+                check(hints.read_only_hint is not writes, f"{name} read-only hint")
+                check(hints.idempotent_hint is not writes, f"{name} idempotent hint")
+                check(hints.destructive_hint is False, f"{name} destructive hint")
+                network = name.startswith("search_") or name in {
+                    "recheck_offer",
+                    "watch_price",
+                    "get_hotel_details",
+                }
+                check(hints.open_world_hint == network, f"{name} open-world hint")
+            resource = await session.read_resource("viajante://guide")
+            check("Rate limits" in resource.contents[0].text, "guide missing rate limits")
+            hotel = next(t for t in tools if t.name == "search_hotels")
+            check("max_distance_km" in hotel.input_schema["properties"], "no hotel radius")
             bare = {tool.name for tool in tools if tool.output_schema is None}
             check(bare == {"lookup_airports"}, f"tools without an output schema: {sorted(bare)}")
             for tool in tools:
@@ -63,6 +114,10 @@ async def main() -> None:
             check(not result.is_error, f"get_runtime_info errored: {result}")
             structured = result.structured_content
             check(bool(structured), "get_runtime_info returned no structuredContent")
+            runtime = json.loads(result.content[0].text)
+            if not sys.argv[1:]:
+                check(runtime["viajante_version"] == version("viajante"), "wrong server version")
+            check(runtime["hotel_schema_version"] == 2, "wrong hotel schema")
             missing = ENVELOPE - set(structured)
             check(not missing, f"structuredContent lacks {sorted(missing)}")
             check(structured["status"] == "ok", f"status {structured['status']!r}")

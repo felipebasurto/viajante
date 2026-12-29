@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Iterator, Optional
 
+from viajante.compact import compact_result
 from viajante.control import check_cancelled
 from viajante.envelope import ENVELOPE_KEYS
 from viajante.evidence import Snapshot
@@ -40,21 +41,30 @@ def _encode(value: object) -> bytes:
 
 
 def incremental_result(
-    current: Snapshot, previous: Optional[Snapshot], *, cached: bool, fresh: Optional[dict] = None
+    current: Snapshot,
+    previous: Optional[Snapshot],
+    *,
+    cached: bool,
+    fresh: Optional[dict] = None,
+    compact: bool = False,
 ) -> dict[str, Any]:
     """Transport metadata lives outside the patch. Never leak mutable ledger containers."""
-    meta = {"result_id": current.result_id, "cached": cached}
+    meta: dict[str, Any] = {"result_id": current.result_id_for(compact), "cached": cached}
+    if compact:
+        meta["compact"] = True
+    projected = compact_result(current) if compact and previous is not current else None
+    document = projected if projected is not None else current
     if previous is not None:
         delta = {
             **{key: current.get(key) for key in ENVELOPE_KEYS},
             **meta,
-            "base_result_id": previous.result_id,
+            "base_result_id": previous.result_id_for(compact),
             "patch": [],
         }
         if previous is current:
             return delta
         operations: list[dict] = []
-        for op in _changes(previous, current):
+        for op in _changes(compact_result(previous) if compact else previous, document):
             if len(operations) >= 512:
                 break
             operations.append(op)
@@ -62,6 +72,9 @@ def incremental_result(
             delta["patch"] = operations
             encoded = _encode(delta)
             check_cancelled()
-            if len(encoded) < len(_encode(current)):
+            if len(encoded) < len(_encode(document)):
                 return json.loads(encoded)
+    if projected is not None:
+        projected.update(meta)
+        return projected
     return {**(fresh if fresh is not None else current.replay()), **meta}

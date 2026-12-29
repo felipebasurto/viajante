@@ -32,8 +32,8 @@ Requires **Python 3.10+**.
 ```bash
 pip install viajante
 
-viajante flights JFK-LHR:2026-11-15 --fetch sweep
-viajante hotels London 2026-11-15 2026-11-20 --currency GBP --source google
+viajante flights JFK-LHR:2027-05-15 --fetch sweep
+viajante hotels London 2027-05-15 2027-05-20 --currency GBP --source google
 ```
 
 Use future dates. Not sure of a code? `viajante airports london`.
@@ -43,6 +43,21 @@ Prefer not to install? `uvx --from viajante viajante airports JFK`, or
 
 These searches use plain HTTP. Booking.com and `--fetch detail` need the
 [browser extra](#optional-browser-support).
+
+## Two cities, one arrival window
+
+One person flies from Madrid, the other from Barcelona. How much extra
+would it cost to land at Heathrow five minutes apart?
+
+![Flight pairs for February 23, 2027. The gap between arrivals fell from 110 to 40 to 5 minutes as the total rose from €80 to €95 to €112.](https://raw.githubusercontent.com/felipebasurto/viajante/v1.10.0/docs/assets/heathrow.svg)
+
+We changed the arrival limit using the same 19 offers. Each pair is the
+lowest total among the returned flights that met its limit. The tickets
+are separate. The times are scheduled arrivals, and the fares were
+observed on December 29, 2026.
+
+[Run the two-search demo](https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#match-arrivals-from-different-origins)
+or [plan a matrix offline](https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#airport-radius-and-flight-matrix).
 
 ## Connect an AI assistant
 
@@ -76,8 +91,13 @@ One-step installs:
 
 Then ask in plain language:
 
+> One of us flies from Madrid (MAD), the other from Barcelona (BCN).
+> Find nonstop flights to Heathrow on the same day eight weeks from today.
+> Keep arrivals within three hours of each other. Show both fares in EUR,
+> the arrival gap and the flight numbers you can verify.
+
 > Find a seven-night round trip from BOS to LHR, departing any day in
-> November 2026. Compare the dates.
+> May 2027. Compare the dates.
 
 > I live near JFK. Find low long-haul fares from there and check they are still live.
 
@@ -90,11 +110,14 @@ only takes a URL can use `viajante-mcp --transport streamable-http`; it has no
 auth, so keep it on loopback ([details](https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#mcp-client-compatibility)).
 
 <details>
-<summary>All 26 MCP tools</summary>
+<summary>All 29 MCP tools</summary>
 
 | Tool | What it does |
 | --- | --- |
 | `search_flights` | One-way, round-trip, or multi-city flights |
+| `search_matrix` | Preview airport, date and stay combinations offline, then price a page |
+| `find_meetup` | Match arrivals at one airport for groups flying from two to six origins |
+| `get_flight_details` | Reopen one offer by evidence ID and inspect its UTC timeline |
 | `search_dates` | Cheapest fare per departure date in a window |
 | `search_flex` | Dates around a target, then flights for the cheapest day |
 | `search_explore` | Destinations from an origin, with a priced shortlist |
@@ -110,7 +133,7 @@ auth, so keep it on loopback ([details](https://github.com/felipebasurto/viajant
 | `validate_itinerary` | Check a proposed itinerary against search evidence |
 | `compare_awards` | Cents-per-point math for a named award offer |
 | `lookup_transfers` | Points transfer-partner table |
-| `lookup_airports` | Airport and metro codes, offline |
+| `lookup_airports` | Airport and metro codes, distance and scheduled service, offline |
 | `plan_stay_blocks` | Group consecutive nights with the same people |
 | `split_stay_costs` | Split stay totals among who slept there |
 | `verify_answer` | Flag amounts, codes, dates, or links no search returned |
@@ -130,6 +153,7 @@ Run `viajante <command> --help` for options. Add `--save FILE` to write a JSON r
 | Command | Purpose |
 | --- | --- |
 | `flights` | Specific routes and dates (`--nearby-days` compares ±N days when N is set; `--split-tickets` is opt-in) |
+| `matrix` | Plan routes, dates and stays offline, then price a page with `--query-budget` |
 | `dates` | Cheapest departure day across a window of up to 31 days |
 | `flex` | A few days either side of a target date |
 | `explore` | Destinations from an origin airport |
@@ -137,13 +161,14 @@ Run `viajante <command> --help` for options. Add `--save FILE` to write a JSON r
 | `hotels`, `hotel-rooms` | Google Hotels, Booking.com, or Skiplagged |
 | `trip` | Flights and a hotel stay in one request |
 | `recheck-offer` | Re-check a saved offer against a fresh search |
-| `airports` | Find airport codes |
+| `airports` | Find airport codes or scheduled service within a radius |
 | `hidden-city`, `awards`, `points` | Skiplagged fares, award value, transfer partners |
 | `history`, `watch` | Recorded prices and saved re-runs (opt-in) |
 | `feedback` | Open a prefilled GitHub issue (viajante sends nothing itself) |
 
 ```bash
-viajante dates BOS-LHR --from 2026-11-01 --to 2026-11-30 --nights 7
+viajante matrix --origins MAD,BCN,BIO --destinations LHR,CDG --start 2027-05-01 --end 2027-05-31 --nights 2-4 --depart-weekdays 5 --currency EUR
+viajante dates BOS-LHR --from 2027-05-01 --to 2027-05-30 --nights 7
 viajante profile --home JFK --currency USD --min-distance-km 3000
 viajante deals --since-last
 ```
@@ -153,7 +178,7 @@ viajante deals --since-last
 ```python
 from viajante import get_flights
 
-report = get_flights("JFK-LHR:2026-11-15", fetch="sweep", top=5)
+report = get_flights("JFK-LHR:2027-05-15", fetch="sweep", top=5)
 
 for result in report.queries:
     if result.status == "ok":

@@ -27,6 +27,7 @@ _SUPPORTED_CONSTRAINTS = {
     "max_stops",
     "min_layover",
     "min_stay_days",
+    "min_stay_hours",
     "minimum_savings",
     "no_airport_changes",
     "no_consecutive_same_operator",
@@ -48,7 +49,10 @@ def _items(value: object, *, role: str) -> tuple[object, ...]:
 def _number(value: object, *, role: str, minimum: float = 0.0) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{role} must be a number, got {value!r}")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{role} must be a finite number") from exc
     if not math.isfinite(number):
         raise ValueError(f"{role} must be a finite number")
     if number < minimum:
@@ -655,6 +659,14 @@ def _stay_check(constraint, selected, complete, bound):
         if a is None or d is None:
             unknown = True
             continue
+        if constraint == "min_stay_hours":
+            if arrival.get("arrival_timezone") != departure.get("departure_timezone"):
+                unknown = True
+                continue
+            hours = (d - a).total_seconds() / 3600
+            if hours < bound:
+                return _status(constraint, "fail", f"owned stay of {hours:g}h violates the bound")
+            continue
         days = (
             _iso_date(departure.get("departure_date"), role="departure_date")
             - _iso_date(arrival.get("arrival_date"), role="arrival_date")
@@ -909,9 +921,10 @@ def validate_itinerary(
             )
         )
 
-    for constraint in ("min_stay_days", "max_stay_days"):
+    for constraint in ("min_stay_days", "max_stay_days", "min_stay_hours"):
         if constraint in scenario:
-            bound = _integer(scenario[constraint], role=constraint)
+            parse = _number if constraint == "min_stay_hours" else _integer
+            bound = parse(scenario[constraint], role=constraint)
             checks.append(
                 _stay_check(constraint, selected, _temporal_complete(selected, complete), bound)
             )

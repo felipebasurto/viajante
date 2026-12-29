@@ -34,16 +34,19 @@ Every tool except `lookup_airports` returns `status`, `completeness`, `empty_rea
 
 ## Choose one starting tool
 
+- To look near one airport or LAT,LON, use `lookup_airports` with `radius_km`. `scheduled_only` checks dated airport service, never availability for a route.
+- For many airport pairs, dates or stay lengths, plan with `search_matrix`. It stays offline until you set `query_budget` to 1–31 trips. Keep the same filters and pass `next_cursor` as `cursor` to continue. Deltas refer to one page.
+- For groups from different airports use `find_meetup` with `max_arrival_gap_minutes` and result IDs from `search_flights` or priced `search_matrix` pages with `incremental=true`.
 - For fixed dates use `search_flights`. Add `nearby_days` for context while keeping the original offers. For daily prices from start to end use `search_dates`. To shop the lowest priced day within ±N of a date use `search_flex`. Use `search_explore` for an open destination. For low fares from a home airport save it with `manage_profile` and call `search_deals`.
 - `search_trip` already searches flights and a hotel. For a stay alone use `search_hotels`. Keep free cancellation unless the traveller explicitly opts out.
 - With a hotel `selection_id`, use `get_hotel_details`. For direct rates by name and city or Skiplagged ID use `search_hotel_rooms`.
 - Only on request, `search_split_tickets` shops separate tickets. With existing one-way pools from `search_flights` (`incremental=true`), use `combine_flights` with their result IDs. Connections are unprotected.
-- For a recent flight, copy `offer.evidence.evidence_id`. Pass `{"evidence_id":"<id>"}` as a leg to `validate_itinerary` before calling an assembled route compliant. Unknown never passes. Pass the same selector as the offer to `recheck_offer` for a fresh price. `check_failed` leaves availability unknown.
+- For a recent flight, copy `offer.evidence.evidence_id`. Use it with `get_flight_details` for the stored quote and UTC timeline. Pass `{"evidence_id":"<id>"}` as a leg to `validate_itinerary` before calling an assembled route compliant. Unknown never passes. Pass the same selector as the offer to `recheck_offer` for a fresh price. `check_failed` leaves availability unknown.
 - Read recorded changes with `price_history` or saved quotes with `get_travel_memory`. A named `watch_price` call runs a fresh search and records prices. Never loop it.
 - Treat `error.suggested_tool` as a hint. Check its template and preserve all requested filters.
 
 ## Answering
 
 - State only amounts, codes, dates and links a tool returned. Never invent a fare, bag fee, IATA code or exchange rate.
-- Pass the draft to `verify_answer` before replying.
+- Pass the draft to `verify_answer` before replying. For one flight pass `evidence_id` to restrict checks to that offer. Check `checked_kinds`.
 - Remind the traveller to verify the total and the cancellation terms on the provider before booking.

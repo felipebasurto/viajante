@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 import viajante
-from viajante.cli import _cli_parser
+from viajante.cli_main import _cli_parser
 from viajante.hotels import search_hotels
 from viajante.mcp_guide import GUIDE
 from viajante.mcp_handlers import search_flights_tool

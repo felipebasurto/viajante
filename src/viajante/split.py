@@ -24,6 +24,7 @@ from typing import Callable, Literal, Mapping, Optional, Sequence
 
 from viajante.airports import airport_geo
 from viajante.control import controlled
+from viajante.defaults import DEFAULT_MIN_CONNECTION_HOURS, DEFAULT_SPLIT_HUBS, MAX_SPLIT_HUBS
 from viajante.flight_filters import parse_code_list
 from viajante.flights import DEFAULT_TOP, search_flights
 from viajante.models import (
@@ -53,13 +54,7 @@ from viajante.split_filters import SplitFilters, search_bounds
 from viajante.split_filters import passes as split_passes
 from viajante.temporal import local_instant
 
-# A planning default for a self-transfer, not provider evidence. Border control, bag
-# re-check, or a terminal change can need longer: it is a parameter on purpose.
 SearchFn = Callable[..., SearchReport]
-DEFAULT_MIN_CONNECTION_HOURS = 3.0
-DEFAULT_SPLIT_HUBS = 3
-# Hard ceiling: each hub costs 2 searches (3 with overnight), so at most 15 extra searches.
-MAX_SPLIT_HUBS = 5
 MAX_VIA = 5
 SPLIT_LEG_TOP = 10
 

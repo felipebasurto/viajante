@@ -34,8 +34,12 @@ from viajante.quote import resolve_trips_currency
 
 
 def trip_date_span(query: Trip) -> tuple[date, date]:
-    dates = [leg.departure_date for leg in query.legs]
-    return min(dates), max(dates)
+    """Dates are ordered at construction. Avoid rebuilding legs to read them."""
+    if isinstance(query, MultiCity):
+        return query.legs[0].departure_date, query.legs[-1].departure_date
+    if isinstance(query, RoundTrip):
+        return query.departure_date, query.return_date
+    return query.departure_date, query.departure_date
 
 
 def dates_overlap(
@@ -49,13 +53,12 @@ def dates_overlap(
 
 def stay_window_from_trips(trips: Sequence[Trip]) -> Optional[tuple[date, date]]:
     """Infer hotel check-in/out from owned flight dates. None if only one day."""
-    dates = [leg.departure_date for trip in trips for leg in trip.legs]
-    if not dates:
+    if not trips:
         return None
-    start, end = min(dates), max(dates)
-    if end <= start:
-        return None
-    return start, end
+    spans = [trip_date_span(trip) for trip in trips]
+    start = min(span[0] for span in spans)
+    end = max(span[1] for span in spans)
+    return (start, end) if start < end else None
 
 
 def _city_or_code(code: str) -> str:

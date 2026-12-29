@@ -65,73 +65,7 @@ jobs:
           /tmp/viajante-wheel/bin/viajante airports JFK
           /tmp/viajante-wheel/bin/viajante --version
           /tmp/viajante-wheel/bin/python -c "from importlib.resources import files; t=files('viajante').joinpath('THIRD_PARTY_NOTICES').read_text(); assert 'Permission is hereby granted' in t"
-          /tmp/viajante-wheel/bin/python - <<'PY'
-          import asyncio
-          import json
-          from importlib.metadata import version
-          from mcp import ClientSession
-          from mcp.client.stdio import StdioServerParameters, stdio_client
-
-          async def main() -> None:
-              params = StdioServerParameters(command="/tmp/viajante-wheel/bin/viajante-mcp")
-              async with stdio_client(params) as (read, write):
-                  async with ClientSession(read, write) as session:
-                      await session.initialize()
-                      tools = await session.list_tools()
-                      names = {tool.name for tool in tools.tools}
-                      expected = {
-                          "search_flights",
-                          "search_dates",
-                          "search_flex",
-                          "search_explore",
-                          "search_deals",
-                          "search_hotels",
-                          "search_hotel_rooms",
-                          "get_hotel_details",
-                          "search_trip",
-                          "search_split_tickets",
-                          "lookup_airports",
-                          "search_hidden_city",
-                          "compare_awards",
-                          "lookup_transfers",
-                          "validate_itinerary",
-                          "recheck_offer",
-                          "plan_stay_blocks",
-                          "split_stay_costs",
-                          "verify_answer",
-                          "price_history",
-                          "watch_price",
-                          "combine_flights",
-                          "get_travel_memory",
-                          "manage_profile",
-                          "get_runtime_info",
-                          "get_guide",
-                      }
-                      assert names == expected, names ^ expected
-                      for tool in tools.tools:
-                          assert tool.title and tool.annotations, tool.name
-                          writes = tool.name in {"watch_price", "search_deals", "manage_profile"}
-                          assert tool.annotations.read_only_hint is not writes, tool.name
-                          assert tool.annotations.idempotent_hint is not writes, tool.name
-                          assert tool.annotations.destructive_hint is False, tool.name
-                          network = tool.name.startswith("search_") or tool.name in {
-                              "recheck_offer",
-                              "watch_price",
-                              "get_hotel_details",
-                          }
-                          assert tool.annotations.open_world_hint == network, tool.name
-                      guide = await session.read_resource("viajante://guide")
-                      assert "Rate limits" in guide.contents[0].text
-                      hotel = next(tool for tool in tools.tools if tool.name == "search_hotels")
-                      assert "max_distance_km" in hotel.input_schema["properties"]
-                      result = await session.call_tool("get_runtime_info", {})
-                      assert not result.is_error, result
-                      runtime = json.loads(result.content[0].text)
-                      assert runtime["viajante_version"] == version("viajante"), runtime
-                      assert runtime["hotel_schema_version"] == 2, runtime
-
-          asyncio.run(main())
-          PY
+          /tmp/viajante-wheel/bin/python scripts/mcp-smoke.py
 
   desktop-extension:
     runs-on: ubuntu-latest

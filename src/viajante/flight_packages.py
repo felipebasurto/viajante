@@ -12,7 +12,7 @@ from viajante.flight_filters import (
     _passes_via_filters,
 )
 from viajante.flight_offers import (
-    FlightSort,
+    FlightSearchSort,
     _offer_sort_key,
     _rank_offers,
 )
@@ -37,19 +37,19 @@ def package_shop_filters(filters: OfferFilters, packaged: bool) -> OfferFilters:
     )
 
 
-def _packaged_eligible(
+def _package_pools(
     offers: Sequence[FlightOffer],
     trip: Trip,
     filters: OfferFilters,
     *,
     top: int,
-    sort: FlightSort,
-) -> list[FlightOffer]:
-    """The one package pass after normalization, in sort order, stopping once ``top`` rank.
+    sort: FlightSearchSort,
+    pareto: bool,
+) -> tuple[list[FlightOffer], list[FlightOffer]]:
+    """Keep the original ranking prefix. Only Pareto needs the remaining passing rows.
 
-    Offers are judged a chunk of ``top`` at a time, so a fare-ordered list whose first rows
-    fail the package rules still reaches ``top`` passing offers. The result is therefore the
-    passing prefix of the sorted offers, not every passing offer.
+    Judge chunks of ``top`` at a time until there are enough distinct ranked offers.
+    Later rows must not change the ordinary ranking, recommendation or stops comparison.
     """
     candidates = sorted(offers, key=lambda offer: _offer_sort_key(offer, sort))
     eligible: list[FlightOffer] = []
@@ -60,8 +60,15 @@ def _packaged_eligible(
             if _passes_packaged_filters(offer, trip, filters)
         )
         if len(_rank_offers(eligible, top=top, sort=sort)) >= top:
+            if pareto:
+                rest = [
+                    offer
+                    for offer in candidates[start + top :]
+                    if _passes_packaged_filters(offer, trip, filters)
+                ]
+                return eligible, eligible + rest
             break
-    return eligible
+    return eligible, eligible
 
 
 def _passes_packaged_filters(offer: FlightOffer, trip: Trip, filters: OfferFilters) -> bool:

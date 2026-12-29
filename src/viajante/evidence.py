@@ -23,6 +23,7 @@ LEDGER_SIZE = 20
 _MONEY_KEYS = frozenset(
     {
         "price",
+        "price_delta",
         "typical",
         "cheapest",
         "price_change",
@@ -127,10 +128,13 @@ class Snapshot(dict[str, object]):
         super().__init__((key, _copy_value(value)) for key, value in payload.items())
         self.selections = dict(selections or {})
         self.search_key: Optional[tuple[str, bytes]] = None
+        self.view_ids: dict[bool, str] = {}
 
-    @cached_property
-    def result_id(self) -> str:
-        return "result_" + uuid4().hex
+    def result_id_for(self, compact: bool) -> str:
+        """One opaque patch base per issued representation of this snapshot."""
+        if compact not in self.view_ids:
+            return self.view_ids.setdefault(compact, "result_" + uuid4().hex)
+        return self.view_ids[compact]
 
     def replay(self) -> dict[str, object]:
         result = {key: _copy_value(value) for key, value in self.items()}
@@ -196,13 +200,22 @@ def record(
     return payload
 
 
-def search_snapshot(result_id: str, tool: str, digest: Optional[bytes] = None) -> Snapshot:
-    """Internal read-only borrow. Only a recent search of this exact kind qualifies."""
+def search_snapshot(
+    result_id: str,
+    tool: str | tuple[str, ...],
+    digest: Optional[bytes] = None,
+    *,
+    compact: Optional[bool] = None,
+) -> Snapshot:
+    """Internal read-only borrow. Accept only the named search kinds."""
+    allowed = (tool,) if isinstance(tool, str) else tool
     with _lock:
         for entry in reversed(_ledger):
-            if entry.search_key is None or entry.result_id != result_id:
+            if entry.search_key is None or result_id not in entry.view_ids.values():
                 continue
-            if entry.search_key[0] != tool:
+            if compact is not None and entry.view_ids.get(compact) != result_id:
+                break
+            if entry.search_key[0] not in allowed:
                 break
             if digest is not None and digest != entry.search_key[1]:
                 break
@@ -308,6 +321,9 @@ class _Owned:
                 value = node["currency"]
                 currency = value.upper() if isinstance(value, str) else None
             for child_key, value in node.items():
+                # A page's axes include airports and dates the provider never saw.
+                if child_key == "matrix" and node.get("mode") == "page":
+                    continue
                 if child_key not in _SCORE_KEYS:
                     self._walk(value, str(child_key), currency)
         elif isinstance(node, (list, tuple)):
@@ -343,8 +359,14 @@ def owns_amounts(amounts: Iterable[float], currency: str) -> bool:
     )
 
 
-def verify_answer(answer: str) -> dict[str, object]:
-    """Flag claims in a draft reply that no recorded search payload owns."""
+def verify_answer(answer: str, *, evidence_id: Optional[str] = None) -> dict[str, object]:
+    """Check all searches by default, or only literal facts of one referenced flight."""
+    if evidence_id is not None:
+        from viajante.bound_claims import verify_flight_claims
+
+        offer = referenced_flight({"evidence_id": evidence_id}, field="evidence_id")
+        return verify_flight_claims(answer, offer, _GLYPH_CURRENCY)
+
     with _lock:
         payloads = list(_ledger)
     if not payloads:

@@ -53,20 +53,11 @@ class _FrozenDate(date):
         return date(2026, 8, 20)
 
 
-_patchers: list[object] = []
-
-
 def setUpModule() -> None:
-    p1 = patch("viajante.dates.date", _FrozenDate)
-    p2 = patch("viajante.cli.date", _FrozenDate)
-    p1.start()
-    p2.start()
-    _patchers.extend([p1, p2])
-
-
-def tearDownModule() -> None:
-    while _patchers:
-        _patchers.pop().stop()  # type: ignore[attr-defined]
+    for module in ("dates", "cli", "models_common"):
+        clock = patch(f"viajante.{module}.date", _FrozenDate)
+        clock.start()
+        unittest.addModuleCleanup(clock.stop)
 
 
 class FakeDaySource:

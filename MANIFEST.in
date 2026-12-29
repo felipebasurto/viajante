@@ -4,4 +4,5 @@ prune .impeccable
 exclude DESIGN.md PRODUCT.md
 
 include CHANGELOG.md llms.txt
+include docs/research-flight-tools.md docs/performance.md
 include docs/usage.md docs/architecture.md docs/clients.md docs/composition.md

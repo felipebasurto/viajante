@@ -1,5 +1,5 @@
-The bundled IATA table (`iata_rows.marshal`) is a snapshot of fields from
-airportsdata (https://github.com/mborsetti/airportsdata).
+The bundled IATA table (`iata_rows.tsv.gz`) and original points in
+`_airport_service.py` use airportsdata (https://github.com/mborsetti/airportsdata).
 
 The MIT License (MIT)
 
@@ -25,3 +25,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The airport index (_airport_service.py) uses the scheduled_service, IATA,
+ICAO, country, latitude and longitude fields of OurAirports airports.csv,
+released to the public domain without any guarantee of accuracy or fitness for use.
+https://ourairports.com/data/
+https://ourairports.com/help/data-dictionary.html
+
+The module records the OurAirports URL, snapshot date, SHA-256 digest and
+airportsdata release. Regenerate it offline with scripts/build_airport_service.py.
+Points more than 5 km apart use the OurAirports coordinates only if the
+installed airport identity and original coordinates still match. Time zones
+come from airportsdata. A scheduled service flag describes the airport on
+that snapshot and establishes no routes or fares.

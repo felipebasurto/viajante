@@ -11,7 +11,6 @@ import math
 from typing import Any, Mapping, Optional, Sequence
 
 from viajante.airports import is_known_iata, metro_members, parse_exclude_regions
-from viajante.envelope import stamp_local
 from viajante.models_common import MAX_STOPS_CHOICES, normalize_currency
 from viajante.storage import (
     UnreadableStateError,
@@ -142,6 +141,8 @@ def manage_profile_tool(
     clear: Optional[Sequence[str]] = None,
 ) -> dict:
     """Read the saved profile (no arguments), or save and clear the named fields."""
+    from viajante.envelope import stamp_local
+
     named = {
         "home_airports": home_airports,
         "currency": currency,

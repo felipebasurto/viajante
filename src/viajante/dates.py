@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional, Protocol, Sequence, Tuple, TypeVar, 
 
 from viajante.airports import metro_members
 from viajante.control import SearchDeadline, checkpoint, controlled
+from viajante.defaults import MAX_DATE_WINDOW_DAYS, MAX_FLEX_DAYS
 from viajante.envelope import dates_gap_note
 from viajante.flight_evidence import _offer_search_url, _stamp_offer_evidence
 from viajante.flight_filters import OfferFilters, owned_clock, parse_code_list, parse_offer_filters
@@ -53,15 +54,12 @@ from viajante.models import (
     format_money,
     normalize_country,
 )
-from viajante.models_common import DEFAULT_TOP, empty_reason_for_rows
+from viajante.models_common import DEFAULT_TOP, empty_reason_for_rows, validate_date_window
 from viajante.parsers import clock_minutes as _clock_minutes
 from viajante.parsers import parse_stops_count
 from viajante.quote import resolve_baggage_buffer, resolve_quote_currency
 from viajante.ratelimit import NOT_SENT
 from viajante.typical import typical_from_daily_prices, vs_typical, with_typical
-
-MAX_DATE_WINDOW_DAYS = 31
-MAX_FLEX_DAYS = 15
 
 _T = TypeVar("_T")
 
@@ -254,25 +252,8 @@ def parse_route_pair(spec: str) -> tuple[str, str]:
     return origin, destination
 
 
-def date_window_days(start: date, end: date) -> int:
-    return (end - start).days + 1
-
-
 def shift_day(day: date, nights: int) -> date:
     return date.fromordinal(day.toordinal() + nights)
-
-
-def validate_date_window(start: date, end: date, *, today: Optional[date] = None) -> None:
-    if end < start:
-        raise ValueError(
-            f"end date {end.isoformat()} must be on or after the start date {start.isoformat()}"
-        )
-    span = date_window_days(start, end)
-    if span > MAX_DATE_WINDOW_DAYS:
-        raise ValueError(f"date window is at most {MAX_DATE_WINDOW_DAYS} days (got {span})")
-    check = today or date.today()
-    if start < check:
-        raise ValueError(f"start date is in the past: {start.isoformat()}")
 
 
 def resolve_date_trip(

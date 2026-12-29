@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple
 
 from viajante.airports import is_known_iata, place_label_codes
+from viajante.flight_time import validate_trip_window
 from viajante.google_flights_rpc import RawFlightCard
 from viajante.models import FlightOffer, RawJourneyLeg, RawLayover
 from viajante.parsers import clock_minutes as _clock_minutes
@@ -26,6 +27,8 @@ def _clock_token_minutes(text: str) -> Optional[int]:
     hour = int(match.group(1))
     minute = int(match.group(2) or 0)
     ampm = (match.group(3) or "").casefold()
+    if ampm and not 1 <= hour <= 12:
+        return None
     if ampm == "pm" and hour < 12:
         hour += 12
     if ampm == "am" and hour == 12:
@@ -80,12 +83,11 @@ def parse_named_clock(text: Optional[str], *, role: str = "clock") -> Optional[i
     """Parse a named HH:MM clock as minutes from midnight. Unnamed stays unset."""
     if text is None:
         return None
+    if not isinstance(text, str):
+        raise ValueError(f"{role} must look like HH:MM, e.g. 06:30")
     raw = text.strip()
-    if not raw:
-        raise ValueError(f"{role} {raw!r} must look like HH:MM, e.g. 06:30")
+    # Provider clocks may roll past 24:00. A named local bound must be a civil time.
     minutes = _clock_token_minutes(raw)
-    if minutes is None:
-        minutes = _clock_minutes(raw)
     if minutes is None:
         raise ValueError(f"{role} {raw!r} must look like HH:MM, e.g. 06:30")
     return minutes
@@ -210,7 +212,7 @@ def parse_overnight_lists(
 
 @dataclass(frozen=True)
 class OfferFilters:
-    """Named local post-filters on parsed cards. Field names are ``_normalize_offer`` kwargs."""
+    """Named local post-filters on parsed cards and complete round trips."""
 
     max_layover_hours: Optional[float] = None
     min_layover_hours: Optional[float] = None
@@ -220,10 +222,19 @@ class OfferFilters:
     depart_after: Optional[int] = None
     depart_before: Optional[int] = None
     arrive_after: Optional[int] = None
+    outbound_after: Optional[int] = None
+    return_by: Optional[str] = None
+    min_stay_hours: Optional[float] = None
     via: Optional[Tuple[str, ...]] = None
     exclude_via: Optional[Tuple[str, ...]] = None
     no_overnight: Optional[Tuple[str, ...]] = None
     require_overnight: Optional[Tuple[str, ...]] = None
+
+    @property
+    def requires_round_trip(self) -> bool:
+        return any(
+            v is not None for v in (self.outbound_after, self.return_by, self.min_stay_hours)
+        )
 
     @property
     def named(self) -> bool:
@@ -243,11 +254,17 @@ def parse_offer_filters(
     depart_after: Optional[int] = None,
     depart_before: Optional[int] = None,
     arrive_after: Optional[int] = None,
+    outbound_after: Optional[int] = None,
+    return_by: Optional[str] = None,
+    min_stay_hours: Optional[float] = None,
     via: Optional[Sequence[str]] = None,
     exclude_via: Optional[Sequence[str]] = None,
     no_overnight: Optional[Sequence[str]] = None,
     require_overnight: Optional[Sequence[str]] = None,
 ) -> OfferFilters:
+    validate_trip_window(
+        outbound_after=outbound_after, return_by=return_by, min_stay_hours=min_stay_hours
+    )
     validate_layover_hours(
         max_layover_hours=max_layover_hours,
         min_layover_hours=min_layover_hours,
@@ -266,6 +283,9 @@ def parse_offer_filters(
         depart_after=depart_after,
         depart_before=depart_before,
         arrive_after=arrive_after,
+        outbound_after=outbound_after,
+        return_by=return_by,
+        min_stay_hours=min_stay_hours,
         via=parsed_via,
         exclude_via=parsed_exclude_via,
         no_overnight=parsed_no,

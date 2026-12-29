@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import get_args
 
-from viajante import combinations, travel_memory
+from viajante import combinations, matrix, meetup, travel_memory
 from viajante.dates import MAX_DATE_WINDOW_DAYS, MAX_FLEX_DAYS
-from viajante.flight_offers import FLIGHT_SORTS
+from viajante.flight_offers import FLIGHT_SEARCH_SORTS, FLIGHT_SORTS
 from viajante.hotels import HotelSourceName
 from viajante.mcp_handlers import MAX_HOTEL_STAYS
 from viajante.models_common import MAX_STOPS_CHOICES, EvidenceLevel, FlightCabin
@@ -24,12 +24,22 @@ _HINTS = {
     "query_budget": "Distinct public one-ways. Omit nearby_days.",
     "adaptive_days": "Days either side. Requires query_budget.",
     "incremental": "Return result_id for later calls.",
-    "since_result": "Same search's result_id for JSON Patch.",
+    "compact": "Short response with IDs for the full local evidence.",
+    "since_result": "Same search and compact setting's result_id for JSON Patch.",
+    "outbound_after": "Round trip only. Earliest outbound departure, local HH:MM.",
+    "return_by": "Round trip only. Latest arrival home, ISO date and time, local or with offset.",
+    "min_stay_hours": "Round trip only. Hours between arrival and return departure.",
     "include_price_history": "Google page history, separate from the local log.",
     "exclude_basic_economy": "Unsupported. Report if requested.",
     "max_distance_km": "Requires near. Straight-line distance.",
     "min_rating": "Google 0–5, Booking 0–10.",
     "free_cancellation": "Disable only on explicit request.",
+    "radius_km": "Great-circle radius around one IATA airport or LAT,LON.",
+    "scheduled_only": "Keep only confirmed scheduled service in the local snapshot.",
+    "evidence_id": "From offer.evidence.evidence_id in this process.",
+    "cursor": "Previous next_cursor with the same axes and filters.",
+    "result_ids": "From search_flights or search_matrix with incremental=true.",
+    "min_shared_hours": "Time from last arrival to first return departure.",
     "selection_id": "From a returned hotel offer, not provider_id.",
     "room_rates": "True adds a separate live USD quote.",
     "hotel_id": "Skiplagged provider_id. Omit hotel_name and city.",
@@ -67,12 +77,12 @@ _FILTERS = {
     "depart_before": "Local HH:MM.",
     "arrive_before": "Local HH:MM.",
     "arrive_after": "Local HH:MM.",
-    "via": "Comma-separated connection airports.",
-    "exclude_via": "Comma-separated connection airports.",
+    "via": "Connections, e.g. AMS,CDG.",
+    "exclude_via": "Connections, e.g. AMS,CDG.",
     "no_overnight": "any or comma-separated IATA codes.",
     "require_overnight": "any or comma-separated IATA codes.",
-    "include_airports": "Comma-separated route endpoints.",
-    "exclude_airports": "Comma-separated route endpoints.",
+    "include_airports": "Endpoints, e.g. JFK,EWR.",
+    "exclude_airports": "Endpoints, e.g. JFK,EWR.",
     "country": "Origin market (gl), ISO alpha-2.",
     "bags": "Unsupported. Report if requested.",
     "carry_on": "Cabin bags for the whole party.",
@@ -127,11 +137,41 @@ def _nested(name: str, props: dict) -> None:
         _value(props["balances"])["items"] = _object(
             _fields(string="program", integer="balance"), "program balance"
         )
-    if name == "combine_flights":
+    if name == "search_matrix":
+        props["query_budget"].update(
+            minimum=0,
+            maximum=matrix.MAX_PAGE,
+            description="0 plans offline. Positive values budget logical trips, not HTTP requests.",
+        )
+        props["top"]["maximum"] = matrix.MAX_OFFERS
+        _value(props["price_cap"])["minimum"] = 1
+        for key in ("origins", "destinations"):
+            props[key].update(minItems=1, maxItems=matrix.MAX_AIRPORTS)
+        for key in ("depart_weekdays", "return_weekdays", "nights"):
+            is_stay = key == "nights"
+            value = _value(props[key])
+            value.update(minItems=1, maxItems=matrix.MAX_STAYS if is_stay else 7)
+            value["items"].update(minimum=1, maximum=matrix.MAX_NIGHTS if is_stay else 7)
+            props[key]["description"] = (
+                "Round-trip stay lengths. Omit for one way."
+                if is_stay
+                else "ISO weekdays, Monday 1 through Sunday 7."
+            )
+    elif name == "find_meetup":
+        props["result_ids"].update(minItems=1, maxItems=meetup.MAX_RESULTS)
+        props["top"]["maximum"] = combinations.MAX_TOP
+    elif name == "lookup_airports":
+        props["limit"]["minimum"] = 1
+    elif name == "combine_flights":
+        props["pareto"]["description"] = "Keep total fare vs elapsed time trade-offs before top."
         item = _object(_fields(string="result_id", integer="query_index"), "result_id")
         item["properties"]["query_index"].update(minimum=0, description="Required for batches.")
         props["legs"].update(minItems=2, maxItems=combinations.MAX_LEGS, items=item)
         props["top"]["maximum"] = combinations.MAX_TOP
+    elif name == "search_flights":
+        props["pareto"]["description"] = (
+            "Compare fare and stops with shorter travel or, for sort=stay, longer stays before top."
+        )
     elif name == "search_hotels":
         place = _fields(string="location check_in check_out", integer="adults rooms")
         _value(props["stays"]).update(
@@ -158,11 +198,12 @@ def _nested(name: str, props: dict) -> None:
             "no_overnight require_reproducible",
             integer="bags carry_on max_segments max_stay_days min_stay_days max_stops "
             "required_leg_count",
-            number="min_layover max_layover claimed_fare_total minimum_savings",
+            number="min_layover max_layover min_stay_hours claimed_fare_total minimum_savings",
             string="arrival_deadline arrive_before depart_after travel_start travel_end",
         )
         rules["relaxations"] = {"type": "array", "items": {"type": "object"}}
         rules["min_layover"]["description"] = rules["max_layover"]["description"] = "Hours."
+        rules["min_stay_hours"].update(minimum=0, description="Elapsed hours at each destination.")
         props["constraints"] = _object(rules)
     elif name == "recheck_offer":
         props["offer"]["anyOf"] = [
@@ -210,6 +251,9 @@ def describe_input(name: str, schema: dict) -> dict:
         if name == "search_hotels" and field == "sort":
             value["enum"] = ["price", "distance"]
             prop["description"] = "Distance requires near. Unknown distances sort last."
+        elif name == "search_flights" and field == "sort":
+            value["enum"] = list(FLIGHT_SEARCH_SORTS)
+            prop["description"] = "stay orders round trips by longest elapsed stay, unknown last."
         elif field in _OPTIONS:
             value["enum"] = list(_OPTIONS[field])
         if field in _LIMITS:
@@ -226,8 +270,19 @@ def describe_input(name: str, schema: dict) -> dict:
         }:
             value["format"] = "date"
         if field in {"top", "rooms", "adults", "nights", "days", "carry_on", "hotel_id"}:
-            value["minimum"] = 1
-        if field in {"min_connection_hours", "min_connection_minutes", "max_connection_minutes"}:
+            if value.get("type") != "array":
+                value["minimum"] = 1
+        if field in {
+            "min_shared_hours",
+            "max_arrival_gap_minutes",
+            "radius_km",
+            "access_minutes",
+            "egress_minutes",
+            "min_connection_hours",
+            "min_connection_minutes",
+            "max_connection_minutes",
+            "min_stay_hours",
+        }:
             value["minimum"] = 0
         if field in {"max_duration", "min_layover", "max_layover"}:
             prop["description"] = "Hours."
