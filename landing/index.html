@@ -30,7 +30,6 @@
   --soft: #F5F5F7;
   --accent: #0066CC;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --mark: #E3EEFF;
   --p-user: #DCE9FF;
   --p-claude: #F9DCCB;
   --t-claude: #5C2E1A;
@@ -323,13 +322,11 @@ h1 {
   font-size: 18px;
 }
 
-.mock {
+.examples {
   display: grid;
   gap: 12px;
   align-content: start;
   min-width: 0;
-  padding: 0;
-  background: transparent;
 }
 
 .bubble {
@@ -339,103 +336,9 @@ h1 {
   border-radius: 18px;
   font-size: 15px;
   line-height: 1.45;
-}
-
-.bubble.me {
   justify-self: end;
   background: var(--p-user);
   border-bottom-right-radius: 6px;
-}
-
-.bubble.bot {
-  justify-self: start;
-  background: var(--soft);
-  border-bottom-left-radius: 6px;
-}
-
-.arrival-options {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  font-variant-numeric: tabular-nums;
-}
-.arrival-options legend { padding: 0 0 8px; font-weight: 600; }
-.arrival-options label {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 12px;
-  padding: 13px 15px;
-  background: var(--soft);
-  border-radius: 14px;
-  cursor: pointer;
-}
-.arrival-options input { margin: 0; width: 18px; height: 18px; accent-color: var(--accent); }
-.arrival-options label:has(:checked) { background: var(--mark); color: var(--t-muse); }
-.arrival-options span { display: none; grid-column: 2 / -1; font-size: 15px; }
-.arrival-options :checked ~ span { display: block; }
-.arrival-options b { font-size: 21px; font-weight: 600; }
-.arrival-source { margin: 0; color: var(--muted); font-size: 14px; }
-
-.steps {
-  display: grid;
-  gap: 9px;
-  margin: 4px 0;
-  padding: 0;
-  list-style: none;
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.steps li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.steps li::before {
-  content: "";
-  flex: none;
-  width: 14px;
-  height: 14px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' fill='none' stroke='%236E6E73' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-}
-
-.result {
-  display: grid;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-}
-
-.result .label {
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.fields {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.fields span {
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: var(--soft);
-  font-size: 13px;
-}
-
-.lnk {
-  color: var(--accent);
-  font-size: 15px;
-  font-weight: 500;
 }
 
 .state {
@@ -537,23 +440,23 @@ h1 {
 
 /* Scroll reveal: only hidden when JS is running (html.js), so no-JS readers see everything. */
 .js .reveal > *,
-.js .reveal .mock > * {
+.js .reveal .examples > * {
   opacity: 0;
   transform: translateY(12px);
   transition: opacity 560ms var(--ease-out), transform 560ms var(--ease-out);
 }
 .js .reveal.in > *,
-.js .reveal.in .mock > * { opacity: 1; transform: none; }
+.js .reveal.in .examples > * { opacity: 1; transform: none; }
 .js .reveal > :nth-child(2) { transition-delay: 70ms; }
 .js .reveal > :nth-child(3) { transition-delay: 140ms; }
-.js .reveal .mock > :nth-child(1) { transition-delay: 120ms; }
-.js .reveal .mock > :nth-child(2) { transition-delay: 200ms; }
-.js .reveal .mock > :nth-child(3) { transition-delay: 280ms; }
-.js .reveal .mock > :nth-child(4) { transition-delay: 360ms; }
+.js .reveal .examples > :nth-child(1) { transition-delay: 120ms; }
+.js .reveal .examples > :nth-child(2) { transition-delay: 200ms; }
+.js .reveal .examples > :nth-child(3) { transition-delay: 280ms; }
+.js .reveal .examples > :nth-child(4) { transition-delay: 360ms; }
 
 @media (prefers-reduced-motion: reduce) {
   .js .reveal > *,
-  .js .reveal .mock > * { transform: none; transition: opacity 200ms ease; transition-delay: 0s; }
+  .js .reveal .examples > * { transform: none; transition: opacity 200ms ease; transition-delay: 0s; }
 }
 
 @keyframes rise {
@@ -613,54 +516,11 @@ h1 {
       <h2>Ask in your own words.</h2>
       <p>Any language. Name the airports and the currency, or it will ask.</p>
     </div>
-    <div class="mock">
-      <p class="bubble me">We fly from MAD and BCN. Which nonstop flights to LHR next Friday land within an hour of each other? Show both fares in EUR.</p>
-      <p class="bubble me">Which week in March is cheapest from GRU to JFK?</p>
-      <p class="bubble me">Hotels in Tokyo for two adults, November 18 to 21, priced in JPY, free cancellation.</p>
-      <p class="bubble me">Where can I fly from NRT in December? Tell me which places came back without a price.</p>
-    </div>
-  </section>
-
-  <section class="block reveal" id="meetup">
-    <div class="intro">
-      <h2>Land five minutes apart.</h2>
-      <p>One friend flies from Madrid, the other from Barcelona. Change the arrival limit to compare pairs of flights to Heathrow using the same 19 offers.</p>
-      <p><a href="https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#match-arrivals-from-different-origins">Run the two-search demo</a></p>
-    </div>
-    <div class="mock">
-      <fieldset class="arrival-options">
-        <legend>Maximum gap between arrivals</legend>
-        <label><input type="radio" name="gap" value="180">3 hours <b>€80</b>
-          <span>MAD 18:15 · €43<br>BCN 20:05 · €37<br>110 minutes apart</span></label>
-        <label><input type="radio" name="gap" value="60">1 hour <b>€95</b>
-          <span>MAD 19:25 · €58<br>BCN 20:05 · €37<br>40 minutes apart</span></label>
-        <label><input type="radio" name="gap" value="30" checked>30 minutes <b>€112</b>
-          <span>MAD 18:15 · €43<br>BCN 18:20 · €69<br>5 minutes apart</span></label>
-      </fieldset>
-      <p class="arrival-source">Scheduled arrivals at LHR on 23 Feb 2027, UTC. Total for two separate tickets. Fares observed 29 Dec 2026 and subject to change.</p>
-    </div>
-  </section>
-
-  <section class="block reveal">
-    <div class="intro">
-      <h2>Hotels.</h2>
-      <p>Name the city, the dates, the guests and the currency. Free cancellation is the default. Ask for non-refundable stays if you want them.</p>
-    </div>
-    <div class="mock">
-      <div class="bubble me">Hotels in Tokyo from November 12 to November 16, 2027, for two adults. Use JPY and require free cancellation.</div>
-      <ul class="steps">
-        <li>Searched hotels in Tokyo for two adults in JPY</li>
-        <li>Kept stays whose card shows free cancellation</li>
-        <li>Checked the reply against the rows</li>
-      </ul>
-      <div class="result">
-        <p class="label">Rows, fields as returned</p>
-        <div class="fields">
-          <span>name</span><span>total</span><span>cancellation</span><span>rating</span><span>address</span>
-        </div>
-        <span class="lnk">Open the stay's page</span>
-      </div>
-      <div class="bubble bot">Stays come back with the cancellation terms their card shows. Check the final total and the cancellation terms on the provider's page before you book.</div>
+    <div class="examples">
+      <p class="bubble">We fly from MAD and BCN. Which nonstop flights to LHR next Friday land within an hour of each other? Show both fares in EUR.</p>
+      <p class="bubble">Which week in March is cheapest from GRU to JFK?</p>
+      <p class="bubble">Hotels in Tokyo for two adults, November 18 to 21, priced in JPY, free cancellation.</p>
+      <p class="bubble">Where can I fly from NRT in December? Tell me which places came back without a price.</p>
     </div>
   </section>
 
@@ -669,7 +529,7 @@ h1 {
       <h2>No results isn't the same as none.</h2>
       <p>Every search says why it came back empty.</p>
     </div>
-    <div class="mock">
+    <div class="examples">
       <div class="state"><code>provider_empty</code><span>The provider returned nothing. Only this one means none found.</span></div>
       <div class="state"><code>filtered_out</code><span>Rows came back, and viajante's own filters removed them.</span></div>
       <div class="state"><code>not_loaded</code><span>The search didn't finish. Availability is unknown.</span></div>

@@ -44,21 +44,6 @@ Prefer not to install? `uvx --from viajante viajante airports JFK`, or
 These searches use plain HTTP. Booking.com and `--fetch detail` need the
 [browser extra](#optional-browser-support).
 
-## Two cities, one arrival window
-
-One person flies from Madrid, the other from Barcelona. How much extra
-would it cost to land at Heathrow five minutes apart?
-
-![Flight pairs for February 23, 2027. The gap between arrivals fell from 110 to 40 to 5 minutes as the total rose from €80 to €95 to €112.](https://raw.githubusercontent.com/felipebasurto/viajante/v1.10.0/docs/assets/heathrow.svg)
-
-We changed the arrival limit using the same 19 offers. Each pair is the
-lowest total among the returned flights that met its limit. The tickets
-are separate. The times are scheduled arrivals, and the fares were
-observed on December 29, 2026.
-
-[Run the two-search demo](https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#match-arrivals-from-different-origins)
-or [plan a matrix offline](https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#airport-radius-and-flight-matrix).
-
 ## Connect an AI assistant
 
 Add this to your assistant's MCP configuration (needs

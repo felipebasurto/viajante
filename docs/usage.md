@@ -527,35 +527,6 @@ print(plan["matrix"]["valid"], plan["preview"])
 
 ### Match arrivals from different origins
 
-From a checkout, run the [Heathrow demo](../scripts/demo_meetup.py).
-
-```bash
-uv run --locked python scripts/demo_meetup.py
-```
-
-It requests one nonstop search per origin, MAD and BCN, for one adult each
-eight weeks ahead. Pass a future date as `YYYY-MM-DD` to choose another day.
-Both searches use EUR and return up to ten offers each. Keep the same MCP
-session open to narrow the gap. After those two searches, the comparisons,
-flight details and checks all use the returned evidence locally.
-
-On December 29, 2026 the demo returned 19 offers for February 23, 2027.
-The times below are scheduled arrivals at LHR, in UTC.
-
-| Maximum gap | MAD flight | BCN flight | Actual gap | Pair total |
-| --- | --- | --- | --- | --- |
-| 180 min | 18:15 · €43 | 20:05 · €37 | 110 min | €80 |
-| 60 min | 19:25 · €58 | 20:05 · €37 | 40 min | €95 |
-| 30 min | 18:15 · €43 | 18:20 · €69 | 5 min | €112 |
-
-These were separate tickets. The gap is between scheduled landings, not
-the time it takes to meet after collecting bags. Prices and times can change.
-The demo checks route, amount and currency against each stored offer.
-It stops on an incomplete search. Tightening a limit can also leave no
-matching pair among the flights returned.
-
-#### Using a priced matrix page
-
 Call `search_matrix` with a positive budget and `incremental=true` to
 retain a page ID. Pick a budget that covers every intended group. This
 example shops two round trips and keeps up to five offers per origin.
@@ -582,8 +553,10 @@ on one-way searches. Durations use UTC and include time spent at airports.
 There is at most one match per destination, minimizing the sum of the
 listed offers that meet the bounds. Read `parts` for the separate quotes,
 their timestamps and evidence IDs. Check `coverage` and `rejected_offers`.
-Only supplied pages and returned offers count. There is no new price check
-and the sum does not imply a joint booking.
+Only supplied pages and returned offers count. Change the gap in the same MCP
+session to compare the saved offers without another search. The sum covers
+separate tickets. The gap measures scheduled arrivals and excludes time
+spent collecting bags or changing terminals.
 
 ### Inspect a stored flight
 
