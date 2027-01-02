@@ -11,6 +11,14 @@ history up to commit 6ee0fb7.
 
 ### Changed
 
+- Split-ticket legs for every hub are searched in one batch, and so are the
+  stays of a multi-stay Google hotel search. In simulation, three hubs with
+  `--depart-after` took 3 rounds of requests instead of 7, and eight stays with
+  a rating threshold took 2 instead of 16, with the same results.
+  [Measurements](docs/performance.md#batched-split-tickets-and-hotel-stays-2027-01-02).
+- Any provider block, not only a rate limit, stops the remaining split-ticket
+  searches and the remaining stays of a hotel search. Google's verification and
+  cookie messages now reach hotel results.
 - Round-trip `flex` searches, nearby-date grids and deals checks read only the
   return pages that can change their result. `flex` then reads every candidate
   of the day it chooses. In a simulated seven-night deals run this took 32
@@ -25,6 +33,34 @@ history up to commit 6ee0fb7.
 
 ### Fixed
 
+- Explore, split-ticket, deals and watch results report pages that loaded only
+  in part, such as `cards_unparsed`. Explore and split tickets carry
+  `page_errors`, the MCP envelope is `partial`, and the result is not replayed
+  from the cache. The CLI shows failed split legs and failed or skipped metro
+  airports in `explore`.
+- Round trips whose outbound crosses the date line eastward load again.
+- `recheck_offer` no longer reports false airline violations for codeshares,
+  for searches that also name an alliance, or for offers without carrier codes.
+  It replays `less_emissions` and `hide_separate_tickets`.
+- `validate_itinerary` applies `depart_after` and `arrive_before` to every
+  journey of a package, as the search does. Missing evidence no longer hides a
+  proven violation of the same constraint.
+- `viajante history --route JFK-LHR --clear` used to delete the whole log.
+  `--clear` now refuses filters, and `viajante watch` refuses options it used
+  to ignore.
+- Saving a watch rejects values of the wrong type, such as `"false"` for a
+  boolean or a list for `airlines`.
+- `--compare-cancellation` is refused with `--source skiplagged`, where it
+  compared two identical searches.
+- Input errors raised by the search itself, such as too many adults in
+  `hidden-city`, are shown in the terminal instead of "unexpected error". An
+  unknown origin in `dates` or `flex` is reported as an unknown airport instead
+  of a missing currency. Three help examples now include the `--currency` they
+  need.
+- Round-trip `flex` output shows the return leg. Fares of a million or more
+  print in full digits in `deals`, `recheck-offer` and `validate_itinerary`.
+- The MCP results view shows the error of a failed call instead of staying on
+  "Searching…".
 - Searches with an infant work again. The Google Flights query swapped infants
   on lap and infants in their own seat, so the public search failed its
   occupancy check and offer links opened with the wrong kind of infant.
