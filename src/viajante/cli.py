@@ -322,7 +322,7 @@ def _run_flights(args: argparse.Namespace) -> int:
     save_report(args, report, extra={"split_tickets": split.to_dict()} if split else None)
 
     code = _exit_code(report)
-    if split is not None and split.error is not None and split.error.rate_limited:
+    if split is not None and split.error is not None:
         return code or 3
     return code
 
@@ -760,7 +760,7 @@ def _run_hotel_rooms(args: argparse.Namespace) -> int:
 
 
 def run_search(args: argparse.Namespace) -> int:
-    run = {
+    return {
         "flights": _run_flights,
         "hotels": _run_hotels,
         "trip": _run_trip,
@@ -770,13 +770,7 @@ def run_search(args: argparse.Namespace) -> int:
         "hotel-rooms": _run_hotel_rooms,
         "hidden-city": _run_hidden_city,
         "recheck-offer": run_recheck_cli,
-    }[args.cmd]
-    try:
-        return run(args)
-    except ValueError as exc:
-        # A check only the library makes is still bad input, as it is over MCP.
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    }[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -446,14 +446,13 @@ class PublicStayTests(unittest.TestCase):
         self.assertEqual(batched.singles, [lost])
 
         # A block in the batch keeps the pages that arrived and sends nothing more.
-        pages[lost] = SweepHttpResponse(403, "", lost)
-        lost = ""
+        pages[batched.batches[0][3]] = SweepHttpResponse(403, "", lost)
         batched = Client()
-        first, *rest = run(batched)
-        self.assertEqual(first.error.code, SearchErrorCode.BLOCKED)
+        first, kept, _, last = run(batched)
         self.assertEqual((len(batched.batches), batched.singles), (1, []))
-        self.assertTrue(rest[0].offers)
-        self.assertEqual(rest[0].page_errors[0].code, SearchErrorCode.BLOCKED)
+        for error in (first.error, kept.page_errors[0], last.error):
+            self.assertEqual(error.code, SearchErrorCode.BLOCKED)
+        self.assertTrue(kept.offers)
 
     def test_a_block_keeps_its_message_and_stops_the_remaining_stays(self):
         from unittest.mock import Mock

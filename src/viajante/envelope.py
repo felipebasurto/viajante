@@ -477,8 +477,8 @@ def stamp_split(payload: dict, *, now: Optional[float] = None) -> dict:
 
     ``stamp_search`` reads query rows; a split report keeps its fetched rows in ``legs``
     and ``packaged_report`` and its pairings in ``itineraries``. Any itinerary is ``ok``
-    (``partial`` when a fetch failed, wholly or in part); with
-    none, a failed or cooled-down fetch wins over
+    (``partial`` when a fetch failed, wholly or in part); with none, a failed or
+    cooled-down fetch wins over
     an empty answer, an answer whose pairings were all rejected is ``filtered_out``, and
     only provider-empty legs may be called ``provider_empty``.
     """

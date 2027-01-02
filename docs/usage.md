@@ -463,8 +463,8 @@ at 3 per group (`other_currency_row_cap`); `omitted_other_currency` counts the
 rest and the CLI says so.
 
 The legs of all hubs are searched together in one batch, except with `--fetch detail`.
-A recorded Google cooldown, or a rate limit on any search, stops the extra searches
-and the command exits non-zero. A leg whose page loaded only in part carries
+A recorded Google cooldown, or a rate limit or other provider block on any search,
+stops the extra searches and the command exits non-zero. A leg whose page loaded only in part carries
 `page_errors` in `legs` and counts as a failed fetch below. The CLI prints failed
 and partly loaded legs. `--save` adds the report under `split_tickets`. The MCP tool is
 `search_split_tickets`; one-way routes use `via` / hubs, `trip="rt"` uses mixed

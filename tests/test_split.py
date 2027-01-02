@@ -437,6 +437,20 @@ class HubSplitTests(unittest.TestCase):
             self.assertEqual([row["hub"] for row in report.skipped_hubs], ["SFO", "ORD"])
             self.assertTrue(report.error and report.error.rate_limited)
 
+    def test_any_other_block_stops_the_remaining_hubs(self) -> None:
+        block = SearchError(SearchErrorCode.BLOCKED, "Verify your request")
+        fake = FakeSearch({("JFK", "LAX", DAY): QueryFailure(None, block)})
+        report = search_split_tickets(
+            FlightQuery("JFK", "NRT", DAY),
+            packaged=_packaged_via("LAX"),
+            via=["LAX", "SFO"],
+            fetch="detail",
+            search=fake,
+        )
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(report.skipped_hubs, ({"hub": "SFO", "reason": "blocked"},))
+        self.assertEqual((report.error, report.coverage.stopping_reason), (block, "blocked"))
+
     def test_a_hub_answered_in_the_same_batch_as_a_rate_limit_is_kept(self) -> None:
         table = {**_hub_table(), ("JFK", "SFO", DAY): _rate_limited_failure(None)}
         report = search_split_tickets(

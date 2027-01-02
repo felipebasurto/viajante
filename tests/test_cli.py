@@ -3,6 +3,7 @@ from __future__ import annotations
 import _isolate  # noqa: F401
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 import viajante
 from viajante.cli import main
+from viajante.cli_main import FLIGHTS_EXAMPLES, TRIP_EXAMPLES
 from viajante.cli_report import (
     _format_clock,
     _join_cancellation_rows,
@@ -690,6 +692,15 @@ class LibraryInputErrorTests(unittest.TestCase):
             ):
                 with self.subTest(argv=argv):
                     self.assertIn("error: VIAJANTE_SWEEP_MODE", self._error(*argv))
+
+    def test_help_examples_reach_the_search(self) -> None:
+        for examples, target in (
+            (FLIGHTS_EXAMPLES, "viajante.cli.search_flights"),
+            (TRIP_EXAMPLES, "viajante.cli.search_trip"),
+        ):
+            for line in examples.splitlines()[1:]:
+                with self.subTest(line=line), patch(target, side_effect=ValueError("reached")):
+                    self.assertIn("error: reached", self._error(*shlex.split(line)[1:]))
 
     def test_unknown_calendar_origin_is_not_a_currency_error(self) -> None:
         day = FUTURE_DATE.isoformat()

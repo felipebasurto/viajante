@@ -107,6 +107,7 @@ class GoogleHotelsSource:
         self._cooldown = COOLDOWN_UNCHECKED
         self._ready: dict[str, SweepHttpResponse] = {}
         self._decoded: dict[str, tuple[SweepHttpResponse, HotelPage | Exception]] = {}
+        self._stopped: Optional[HotelsBlocked] = None
 
     def _sorts(self, query: HotelQuery) -> list[Optional[int]]:
         # A price-sorted page alone omits many properties relevant to local filters.
@@ -125,8 +126,8 @@ class GoogleHotelsSource:
 
         Price pages go in one batch, then the relevance pages of the stays whose price page
         loaded or was empty. A page lost in transit, cut by the deadline or left unsent is
-        dropped, so ``fetch`` handles that stay as it would alone. Returns the stays whose
-        price page arrived.
+        dropped, so ``fetch`` handles that stay as it would alone. After a block nothing
+        more is sent. Returns the stays whose price page arrived.
         """
         fetched: list[HotelQuery] = []
         if not self._public_page or len(queries) < 2:
@@ -149,7 +150,6 @@ class GoogleHotelsSource:
             except Exception:
                 break
             pending = []
-            block: Optional[HotelsBlocked] = None
             for (url, query), response in zip(jobs.items(), responses, strict=True):
                 if response.deadline or _transient(response) or not response.request_sent:
                     continue
@@ -164,22 +164,15 @@ class GoogleHotelsSource:
                     fetched.append(query)
                 if isinstance(outcome, (HotelPage, EmptyHotelResults)):
                     pending.append(query)
-                if isinstance(outcome, HotelsBlocked) and (block is None or outcome.rate_limited):
-                    block = outcome
-            if block is not None:
-                for query in pending if wave == 0 else ():
-                    for sort in self._sorts(query)[1:]:
-                        url = self._public_url(query, sort)
-                        unsent = SweepHttpResponse(0, "", url, request_sent=False, attempts=0)
-                        self._ready[url] = unsent
-                        self._decoded[url] = (
-                            unsent,
-                            HotelsBlocked(
-                                NOT_SENT + "Remaining batch stopped after a provider block.",
-                                rate_limited=block.rate_limited,
-                                retry_until=block.retry_until,
-                            ),
-                        )
+                if isinstance(outcome, HotelsBlocked) and (
+                    self._stopped is None or outcome.rate_limited
+                ):
+                    self._stopped = HotelsBlocked(
+                        NOT_SENT + str(outcome).removeprefix(NOT_SENT),
+                        rate_limited=outcome.rate_limited,
+                        retry_until=outcome.retry_until,
+                    )
+            if self._stopped is not None:
                 break
         return fetched
 
@@ -219,6 +212,10 @@ class GoogleHotelsSource:
             (index,) = indices
             if (ready := self._ready.pop(urls[index], None)) is not None:
                 return [ready]
+            if self._stopped is not None:
+                unsent = SweepHttpResponse(0, "", urls[index], request_sent=False, attempts=0)
+                self._decoded[urls[index]] = (unsent, self._stopped)
+                return [unsent]
             try:
                 return [client.get(urls[index], timeout=self._timeout)]
             except SearchDeadline:

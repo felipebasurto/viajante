@@ -760,9 +760,9 @@ def _print_split_report(report: SplitReport) -> None:
     for leg_row in report.legs:
         label = f"{leg_row['origin']} -> {leg_row['destination']} {leg_row['departure_date']}"
         failure = leg_row.get("error")
-        # A rate-limited leg is already reported as the search's own error.
+        # A blocked leg is already reported as the search's own error.
         if isinstance(failure, dict) and not (
-            failure["code"] == "no_results" or failure.get("rate_limited")
+            failure["code"] in ("no_results", "blocked") or failure.get("rate_limited")
         ):
             print(f"  ERROR {label}: {failure['message']}")
         gaps = leg_row.get("page_errors")

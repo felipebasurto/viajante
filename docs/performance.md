@@ -1,5 +1,25 @@
 # MCP workload measurements
 
+## Batched split tickets and hotel stays, 2027-01-02
+
+The same offline stand-in as in the next section compared `f279499` with batched
+scheduling. Both versions sent the same number of requests and returned the same
+itineraries, fares and rejection counts. `tests/test_split.py` and
+`tests/test_google_hotels.py` pin the behavior.
+
+| Workload | Requests | Waves |
+| --- | ---: | ---: |
+| Split tickets, 3 hubs | 7 | 4 → 2 |
+| Split tickets, 5 hubs | 11 | 6 → 3 |
+| Split tickets, 3 hubs, `depart_after` | 7 | 7 → 3 |
+| Google hotels, 4 stays | 4 | 4 → 1 |
+| Google hotels, 8 stays | 8 | 8 → 1 |
+| Google hotels, 8 stays, `min_rating` | 16 | 16 → 2 |
+
+Each count is the minimum for eight concurrent requests: the direct search comes
+before the legs, a named clock bound separates the two legs, and a stay's
+relevance page waits for its price page.
+
 ## Fewer requests and waves, 2027-01-02
 
 These counts compare `aa17c6d` with the scheduling changes below. An offline

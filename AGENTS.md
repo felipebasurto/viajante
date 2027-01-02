@@ -186,7 +186,7 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
   `split_ticket: true` and `connection_protected: false`. Never convert. `total` is
   summed only in one shared currency. Hub connections need proven airport and
   timing (UTC via catalogue zones). Caps: `MAX_SPLIT_HUBS` = 5, `MAX_VIA` = 5.
-  The search stops at a recorded cooldown. Details: [docs/usage.md](docs/usage.md#split-tickets-opt-in).
+  The search stops at a recorded cooldown or any provider block. Details: [docs/usage.md](docs/usage.md#split-tickets-opt-in).
 - Named filters apply to split itineraries from owned evidence only. A hub split reads its
   journey clocks, each ticket duration, and the hub connection; `via` and `exclude_via` name
   hubs. A mixed pair has no connection, so any connection filter drops it. Unknown clocks

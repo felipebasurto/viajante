@@ -37,9 +37,9 @@ Examples:
   viajante flights JFK-LHR:2027-03-15
   viajante flights JFK-LHR:2027-03-15 --nearby-days 1
   viajante flights BOS-LHR:2027-03-18 --nearby --fetch sweep
-  viajante flights JFK-NRT:2027-04-09:2027-04-20
+  viajante flights JFK-NRT:2027-04-09:2027-04-20 --currency USD
   viajante flights --trip rt LAX-NRT:2027-04-12:2027-04-26 --fetch sweep
-  viajante flights SYD-AKL:2027-05-03 AKL-SYD:2027-05-10 --max-stops 0
+  viajante flights SYD-AKL:2027-05-03 AKL-SYD:2027-05-10 --max-stops 0 --currency AUD
   viajante flights JFK-LHR:2027-03-15,2027-03-16 --top 5 --sort fare --save results/search.json
   viajante flights JFK-LHR:2027-03-15 --fetch sweep
   viajante flights LAX-NRT:2027-04-12 --fetch sweep --max-layover 8
@@ -123,7 +123,7 @@ Examples:
 TRIP_EXAMPLES = """\
 Examples:
   viajante trip SIN-MEL:2027-05-06:2027-05-10 --hotel Melbourne --trip rt --adults 2
-  viajante trip DUB-JFK:2027-04-09:2027-04-13 --hotel "New York" --adults 2 --fetch sweep
+  viajante trip DUB-JFK:2027-04-09:2027-04-13 --hotel "New York" --fetch sweep --currency USD
   viajante trip LAX-NRT:2027-04-12:2027-04-20 --hotel Tokyo --trip rt --source google
   viajante trip SIN-MEL:2027-05-06:2027-05-10 --hotel Melbourne --trip rt --via DXB
   viajante trip BOS-LHR:2027-03-18:2027-03-22 --hotel London --trip rt --nearby
@@ -1341,8 +1341,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         from viajante.cli import run_search
 
         return run_search(args)
-    except Exception:
-        if debug:
+    except Exception as exc:
+        if not debug and type(exc) is ValueError:
+            # A check only the library makes. Subclasses are decode and parse failures.
+            print(f"error: {exc}", file=sys.stderr)
+        elif debug:
             traceback.print_exc(file=sys.stderr)
         else:
             print(

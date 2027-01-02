@@ -378,7 +378,7 @@ lead with hidden_city true rows and confirm on booking_url; Viajante does not bo
 ## Split tickets
 
 search_split_tickets is opt-in and costs extra searches (capped, batched across hubs, stopped at the
-first recorded cooldown). It builds separately ticketed itineraries only from real one-way
+first rate limit or block). It builds separately ticketed itineraries only from real one-way
 quotes it fetched: a one-way via a connection airport (`via`, up to 5 IATA codes, or layover
 airports seen in the packaged results) or a round trip as two one-ways. Every itinerary says
 split_ticket true, self_transfer true and connection_protected false. Tell the traveller: if
@@ -392,8 +392,7 @@ each airport's timezone; a missing timezone or a clock time that is ambiguous or
 exist (a DST change) leaves timing unproven (timing_proven false, timing_note): say so.
 Arriving at one airport and leaving from another is rejected as airport_mismatch.
 Envelope: any itinerary is ok (partial if a fetch failed or a leg has page_errors).
-With none, a failed fetch or
-cooldown wins (rate_limited, blocked, timeout, failed; not_loaded; honour retry_after);
+With none, a failed fetch or cooldown wins (rate_limited, blocked, timeout, failed; not_loaded; honour retry_after);
 rows that were all rejected are no_results with filtered_out; only provider-empty legs are
 provider_empty (every leg empty, whatever the packaged fare was). coverage is heuristic:
 it never proves other hubs or dates have no fare.
