@@ -33,8 +33,8 @@ _ALIASES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = tuple(
     (re.compile(pattern), fields)
     for pattern, fields in (
         (
-            r"unknown (origin|destination) iata|invalid route|invalid date|at least one route"
-            r"|return date must be after outbound",
+            r"(unknown|invalid) (origin|destination) iata|invalid route|invalid date"
+            r"|at least one route|return date must be after outbound",
             ("routes", "route", "origin"),
         ),
         (r"^departure date is in the past", ("departure", "routes")),

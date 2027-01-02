@@ -543,7 +543,6 @@ def _run_calendar(args: argparse.Namespace) -> int:
             start, _ = flex_window(around, args.flex_days)
         trip, nights = resolve_date_trip(args.trip, args.nights)
         shop = _owned_shop_filters_from_args(args)
-        market = _market_from_args(args, origin)
         seed = calendar_trip(
             origin,
             destination,
@@ -560,6 +559,7 @@ def _run_calendar(args: argparse.Namespace) -> int:
             exclude_alliances=shop["exclude_alliances"],
             **occupancy,
         )
+        market = _market_from_args(args, origin)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -760,7 +760,7 @@ def _run_hotel_rooms(args: argparse.Namespace) -> int:
 
 
 def run_search(args: argparse.Namespace) -> int:
-    return {
+    run = {
         "flights": _run_flights,
         "hotels": _run_hotels,
         "trip": _run_trip,
@@ -770,7 +770,13 @@ def run_search(args: argparse.Namespace) -> int:
         "hotel-rooms": _run_hotel_rooms,
         "hidden-city": _run_hidden_city,
         "recheck-offer": run_recheck_cli,
-    }[args.cmd](args)
+    }[args.cmd]
+    try:
+        return run(args)
+    except ValueError as exc:
+        # A check only the library makes is still bad input, as it is over MCP.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

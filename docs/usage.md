@@ -1063,6 +1063,7 @@ never recorded. A `recheck-offer` is a real search and is recorded too when the 
 Currencies are never converted. A recording failure never loses the search result; a `watch` run reports
 `recording_error` instead of claiming there was no offer. A log that exists but cannot be read stops an append
 or `--clear` and is reported as unreadable, never treated as empty.
+`--clear` deletes the whole log, so it refuses filters and `--save`.
 
 ```bash
 viajante history --route JFK-LHR --date 2027-03-01
@@ -1094,7 +1095,9 @@ A watch run records its own observation even when the global opt-in is off. It
 bypasses the MCP replay cache for a fresh search each time, respecting the
 Google cooldown and the single search lock. A failed, empty or rate-limited run
 records nothing. `errors` lists failed queries and failed pages of a partly loaded one. A proxy is never stored in a watch. Saving builds the watch's
-queries first, so a bad route, date or filter is rejected and not persisted.
+queries first, so a bad route, date or filter, or a value of the wrong type
+(`"airlines": ["BA"]`), is rejected and not persisted. The CLI refuses
+`--kind`, `--params`, `--params-file` and `--remove` without a watch name.
 Saving under an existing name replaces that watch. `--kind` is `flight` or
 `hotel`, the same words `history --kind` and the MCP tools use.
 

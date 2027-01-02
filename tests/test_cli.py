@@ -668,6 +668,39 @@ class CliTests(unittest.TestCase):
             search.assert_not_called()
 
 
+class LibraryInputErrorTests(unittest.TestCase):
+    def _error(self, *argv: str) -> str:
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            self.assertEqual(main(list(argv)), 1)
+        return err.getvalue()
+
+    def test_input_only_the_library_rejects_is_reported(self) -> None:
+        day = FUTURE_DATE.isoformat()
+        window = ["--from", day, "--to", day]
+        self.assertIn(
+            "error: nearby cannot be combined with a metro code",
+            self._error("explore", "NYC", "--from", day, "--nearby"),
+        )
+        self.assertIn("at most 9 adults", self._error("hidden-city", ROUTE, "--adults", "10"))
+        with patch.dict("os.environ", {"VIAJANTE_SWEEP_MODE": "bogus"}):
+            for argv in (
+                ["dates", "JFK-LHR", *window],
+                ["flex", "JFK-LHR", "--around", day, "--flex", "1"],
+            ):
+                with self.subTest(argv=argv):
+                    self.assertIn("error: VIAJANTE_SWEEP_MODE", self._error(*argv))
+
+    def test_unknown_calendar_origin_is_not_a_currency_error(self) -> None:
+        day = FUTURE_DATE.isoformat()
+        for argv in (
+            ["dates", "XXX-LHR", "--from", day, "--to", day],
+            ["flex", "XXX-LHR", "--around", day, "--flex", "1"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertIn("unknown origin IATA code: 'XXX'", self._error(*argv))
+
+
 class ReportRenderingTests(unittest.TestCase):
     def test_missing_fields_never_render_as_none(self) -> None:
         blank = _offer(

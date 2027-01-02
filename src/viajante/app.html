@@ -282,6 +282,13 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     return null;
   }
 
+  // A failed call is "Error executing tool <name>: " followed by a JSON error body.
+  function failure(params) {
+    var block = (params.content || []).find(function (b) { return b && b.type === "text"; });
+    var text = String((block && block.text) || "").replace(/^Error executing tool [^:]*: /, "");
+    try { return JSON.parse(text).error.message || text; } catch (e) { return text; }
+  }
+
   function short(text) {
     return String(text || "").replace(/ hr\b/g, "h").replace(/ min\b/g, "m");
   }
@@ -725,6 +732,10 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     } else if (msg.method === "ui/notifications/tool-cancelled") {
       showWaiting("Search cancelled.");
     } else if (msg.method === "ui/notifications/tool-result") {
+      if (msg.params && msg.params.isError) {
+        render({ empty_note: failure(msg.params) });
+        return;
+      }
       var data = parseResult(msg.params);
       if (data) render(data, msg.params._meta);
     }
