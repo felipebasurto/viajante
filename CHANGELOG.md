@@ -9,6 +9,8 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+## [1.10.2] - 2027-01-02
+
 ### Changed
 
 - Split-ticket legs for every hub are searched in one batch, and so are the
@@ -992,7 +994,8 @@ history up to commit 6ee0fb7.
 
 First public release.
 
-[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.10.1...main
+[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.10.2...main
+[1.10.2]: https://github.com/felipebasurto/viajante/compare/v1.10.1...v1.10.2
 [1.10.1]: https://github.com/felipebasurto/viajante/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/felipebasurto/viajante/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/felipebasurto/viajante/compare/v1.8.2...v1.9.0

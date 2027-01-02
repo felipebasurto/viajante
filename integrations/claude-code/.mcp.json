@@ -2,7 +2,7 @@
   "mcpServers": {
     "viajante": {
       "command": "npx",
-      "args": ["-y", "@viajante/mcp@1.10.1"]
+      "args": ["-y", "@viajante/mcp@1.10.2"]
     }
   }
 }
