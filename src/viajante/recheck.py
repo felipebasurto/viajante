@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from viajante.airports import airport_geo
 from viajante.carriers import _passes_airline_filters, parse_airline_codes, parse_alliances
 from viajante.envelope import _FAILURE_PRIORITY, _failure_status
-from viajante.flights import search_flights
+from viajante.flights import every_package, search_flights
 from viajante.google_flights_rpc import RawFlightCard
 from viajante.models import (
     FlightLeg,
@@ -50,9 +50,9 @@ SCHEMA_VERSION = 1
 # ponytail: a one-way shop returns every card in one request; the result says how many offers
 # were compared when more than this came back.
 ONE_WAY_TOP = 100
-# Both transports fetch every package before `top` applies, and a capped package pool hides
-# its own truncation, so compare them all.
-PACKAGED_TOP = sys.maxsize
+# Only the price-history key of a packaged recheck. Both transports fetch every package
+# before `top` applies, and a capped package pool hides its own truncation, so all are compared.
+PACKAGED_TOP = 20
 # ponytail: heuristic ceiling for "close alternative" when no flight number is shared.
 CLOSE_DEPARTURE_MINUTES = 90
 CAVEAT = (
@@ -691,15 +691,16 @@ def recheck_offer(
         fetch_mode = (
             backend if backend == "sweep" or (backend == "detail" and not packaged) else "auto"
         )
-    report = (search or search_flights)(
-        [trip],
-        top=PACKAGED_TOP if packaged else ONE_WAY_TOP,
-        fetch=fetch_mode,
-        sort="fare",
-        currency=own,
-        country=country,
-        proxy=proxy,
-    )
+    with every_package():
+        report = (search or search_flights)(
+            [trip],
+            top=PACKAGED_TOP if packaged else ONE_WAY_TOP,
+            fetch=fetch_mode,
+            sort="fare",
+            currency=own,
+            country=country,
+            proxy=proxy,
+        )
     out["checked_at"] = _stamp(report.searched_at)
     out["fetch_backend"] = report.fetch_backend
     result = report.queries[0]

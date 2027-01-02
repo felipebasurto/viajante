@@ -464,6 +464,7 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "price_changed")
         self.assertEqual(result["current"]["price"], 950.0)
         self.assertEqual(stub.calls[0][1]["fetch"], "sweep")
+        self.assertLessEqual(stub.calls[0][1]["top"], 20)
         self.assertEqual(result["previous"]["price"], 900.0)
 
     def test_a_row_with_query_and_offer_is_accepted(self) -> None:

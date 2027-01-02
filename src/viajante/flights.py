@@ -6,10 +6,11 @@ import functools
 import random
 import threading
 import time
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Callable, Literal, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Iterator, Literal, Optional, Protocol, Sequence, Tuple
 
 from viajante.adaptive import budget_candidates, run_budgeted
 from viajante.control import (
@@ -297,10 +298,13 @@ def _run_search(
         packaged = len(trip.legs) > 1
         pool, eligible = _shop_offers(cards, trip, filters, baggage_buffer=baggage_buffer)
         comparison_pool = daily = eligible
+        limit = max(top, len(eligible)) if packaged and _ALL_PACKAGES.get() else top
         if packaged:
-            eligible, comparison_pool = _package_pools(eligible, top=top, sort=sort, pareto=pareto)
+            eligible, comparison_pool = _package_pools(
+                eligible, top=limit, sort=sort, pareto=pareto
+            )
             pool = eligible
-        ranked = _rank_offers(eligible, top=top, sort=sort)
+        ranked = _rank_offers(eligible, top=limit, sort=sort)
         recommendation = _recommend(trip, pool, filters, currency=currency, packaged=packaged)
         metadata_for = getattr(source, "metadata_for", None)
         page_error, scope_bound = metadata_for(trip) if callable(metadata_for) else (None, False)
@@ -775,6 +779,22 @@ def _attach_nearby_dates(
             stopped = True
             progress("nearby dates stopped after a provider block")
     return replace(report, queries=tuple(updated))
+
+
+_ALL_PACKAGES: ContextVar[bool] = ContextVar("all_packages", default=False)
+
+
+@contextmanager
+def every_package() -> Iterator[None]:
+    """Scope in which a packaged search returns every package it fetched.
+
+    ``top`` stays part of the price-history key, so recorded series continue.
+    """
+    token = _ALL_PACKAGES.set(True)
+    try:
+        yield
+    finally:
+        _ALL_PACKAGES.reset(token)
 
 
 def _lowest_fare(trip: Trip, cards: Sequence[RawFlightCard]) -> Optional[float]:
