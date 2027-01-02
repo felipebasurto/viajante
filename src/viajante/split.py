@@ -351,6 +351,8 @@ def _leg_rows(report: SearchReport, hub: Optional[str] = None) -> list[dict[str,
         if isinstance(result, QuerySuccess):
             row["offers"] = len(result.offers)
             row["raw_count"] = result.raw_count
+            if result.page_errors:
+                row["page_errors"] = [dict(error.to_dict()) for error in result.page_errors]
         elif isinstance(result, QueryFailure):
             row["error"] = dict(result.error.to_dict())
         rows.append(row)
@@ -360,8 +362,10 @@ def _leg_rows(report: SearchReport, hub: Optional[str] = None) -> list[dict[str,
 def _rate_limited(reports: Sequence[SearchReport]) -> Optional[SearchError]:
     for report in reports:
         for result in report.queries:
-            if isinstance(result, QueryFailure) and result.error.rate_limited:
-                return result.error
+            errors = (result.error,) if isinstance(result, QueryFailure) else result.page_errors
+            for error in errors:
+                if error.rate_limited:
+                    return error
     state = rate_limit_status()
     if state is not None:
         return SearchError(
@@ -673,7 +677,9 @@ def search_split_tickets(
         row["status"] == "error" and row["error"]["code"] == "no_results"  # type: ignore[index]
         for row in legs
     )
-    if stopping == "completed_scope" and leg_total > ok + empty:
+    if stopping == "completed_scope" and (
+        leg_total > ok + empty or any("page_errors" in row for row in legs)
+    ):
         stopping = "partial_results"
     coverage = SearchCoverage(
         scope={

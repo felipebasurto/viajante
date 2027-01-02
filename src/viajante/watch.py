@@ -204,11 +204,16 @@ def _flight_insights(payload: Mapping[str, Any]) -> dict[tuple, tuple[object, ob
 
 
 def _errors(payload: Mapping[str, Any]) -> list[dict]:
-    rows = payload.get("queries") or ()
+    errors: list[Mapping[str, Any]] = []
+    for row in payload.get("queries") or ():
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("status") == "error":
+            errors.append(row["error"])
+        # An empty return page beside loaded packages is an answer, not a failure.
+        errors.extend(e for e in row.get("page_errors", ()) if e.get("code") != "no_results")
     return [
-        {key: row["error"].get(key) for key in ("code", "message", "rate_limited")}
-        for row in rows
-        if isinstance(row, Mapping) and row.get("status") == "error"
+        {key: error.get(key) for key in ("code", "message", "rate_limited")} for error in errors
     ]
 
 

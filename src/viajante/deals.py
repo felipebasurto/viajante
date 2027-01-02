@@ -73,6 +73,8 @@ class _Candidate:
     explore_price: Optional[float] = None
     explore_url: Optional[str] = None
     explored_at: Optional[str] = None
+    # Ledger fields for an Explore shop that loaded only in part.
+    explore_gaps: dict[str, Any] = field(default_factory=dict)
 
     @property
     def key(self) -> _Departure:
@@ -386,6 +388,10 @@ def _from_explore(run: _Run, candidates: dict[_Departure, _Candidate], top: int)
         elif not report.destinations:
             run.rows.append({"query": {"origin": home}, "empty_reason": report.empty_reason})
         failed = {row["query"].get("destination") for row in failures}
+        # By destination: a metro member that lost the merge may have hidden a lower fare.
+        gaps: dict[str, list[Mapping[str, object]]] = {}
+        for row in report.page_errors:
+            gaps.setdefault(row.query.legs[0].destination, []).append(row.error.to_dict())
         for dest in report.destinations:
             candidate = _Candidate(
                 dest.origin_airport or home,
@@ -395,6 +401,7 @@ def _from_explore(run: _Run, candidates: dict[_Departure, _Candidate], top: int)
                 explore_price=dest.price,
                 explore_url=dest.google_flights_url,
                 explored_at=_iso_z(report.searched_at),
+                explore_gaps={"page_errors": gaps[dest.iata]} if dest.iata in gaps else {},
             )
             metro = metro_of(candidate.origin)
             if metro is not None and metro == metro_of(dest.iata):
@@ -404,7 +411,13 @@ def _from_explore(run: _Run, candidates: dict[_Departure, _Candidate], top: int)
             elif dest.price is not None:
                 candidates[candidate.key] = candidate
             elif dest.iata not in failed:
-                run.rows.append({"query": candidate.label(), "empty_reason": "not_loaded"})
+                run.rows.append(
+                    {
+                        "query": candidate.label(),
+                        "empty_reason": "not_loaded",
+                        **candidate.explore_gaps,
+                    }
+                )
 
 
 def _check_live(run: _Run, candidates: Sequence[_Candidate], stored: Sequence[Mapping]) -> None:
@@ -605,11 +618,13 @@ def search_deals(
         # Explore priced this exact query, so a fare over a named ceiling needs no second look.
         over = explored_only and days == 1 and not nights
         if over and (name := _failed_filter(candidate.explore_fare, ceilings)):
-            run.filtered(name, {"query": candidate.label()})
+            run.filtered(name, {"query": candidate.label(), **candidate.explore_gaps})
         elif explored_only and not verify:
             deal = _unverified(candidate, currency)
             run.keep(deal)
-            run.rows.append({"query": candidate.label(), "offers": [deal]})
+            run.rows.append(
+                {"query": candidate.label(), "offers": [deal], **candidate.explore_gaps}
+            )
         elif run.blocked:
             run.skipped(candidate, run.blocked)
         else:

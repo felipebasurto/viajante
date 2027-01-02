@@ -247,6 +247,9 @@ def _walk(node: object, tally: _Tally, provider: str = "google") -> None:
             if isinstance(row, dict):
                 _date_row(row, tally, provider)
     elif isinstance(node.get("destinations"), list):
+        for error in node.get("page_errors", ()):
+            tally.scope_partial = True
+            _error(error, tally, provider)
         for row in node["destinations"]:
             if isinstance(row, Mapping) and row.get("price") is not None:
                 tally.usable += 1
@@ -260,7 +263,9 @@ def _walk(node: object, tally: _Tally, provider: str = "google") -> None:
             if isinstance(row, Mapping) and isinstance(row.get("error"), Mapping):
                 _error(row["error"], tally, provider)
         coverage = node.get("coverage")
-        if isinstance(coverage, Mapping) and (node.get("error") or node.get("pricing_errors")):
+        if isinstance(coverage, Mapping) and (
+            node.get("error") or node.get("pricing_errors") or node.get("page_errors")
+        ):
             # Shops that answered without an eligible fare are answers, not failures. The
             # counter cannot tell a provider-empty shop from one the filters emptied.
             tally.filtered_out += int(coverage.get("empty") or 0)
@@ -472,7 +477,8 @@ def stamp_split(payload: dict, *, now: Optional[float] = None) -> dict:
 
     ``stamp_search`` reads query rows; a split report keeps its fetched rows in ``legs``
     and ``packaged_report`` and its pairings in ``itineraries``. Any itinerary is ``ok``
-    (``partial`` when a fetch failed); with none, a failed or cooled-down fetch wins over
+    (``partial`` when a fetch failed, wholly or in part); with
+    none, a failed or cooled-down fetch wins over
     an empty answer, an answer whose pairings were all rejected is ``filtered_out``, and
     only provider-empty legs may be called ``provider_empty``.
     """
@@ -492,6 +498,8 @@ def stamp_split(payload: dict, *, now: Optional[float] = None) -> dict:
 
     leg_empty = 0  # legs the provider answered with nothing at all
     for row in legs:
+        for error in row.get("page_errors", ()):
+            count(error)
         error = row.get("error")
         if isinstance(error, Mapping):
             count(error)

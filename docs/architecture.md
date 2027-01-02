@@ -471,7 +471,8 @@ route nor a retrieval date can supply a missing segment fact.
   status 13 on the catalog stops it and records the shared cooldown. An empty
   shop inside a `month` window is `not_loaded` for that date, not
   `provider_empty` for the month. A one-day shop that returns no cards stays
-  `provider_empty`.
+  `provider_empty`. Partly parsed shops go in the report's `page_errors`, beside
+  `pricing_errors`, so dropping or merging a destination cannot lose them.
 
 ## Hotels
 

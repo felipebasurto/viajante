@@ -206,6 +206,30 @@ class DealTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["sources"][0]["status"], "error")
         self.assertEqual((result["status"], result["completeness"]), ("ok", "partial"))
 
+    def test_a_partial_explore_page_counts_when_its_fare_decides(self) -> None:
+        self.explored = {"LHR": 200.0}
+        gap = QueryFailure(
+            FlightQuery("JFK", "LHR", START),
+            SearchError(SearchErrorCode.CARDS_UNPARSED, "1 of 2 itinerary cards parsed."),
+        )
+
+        def explore(*args, **kwargs) -> ExploreReport:
+            return replace(self._explore(*args, **kwargs), page_errors=(gap,))
+
+        with patch("viajante.deals.search_explore", explore):
+            kept = self.run_deals(verify=False)
+            capped = self.run_deals(max_price=100)
+            checked = self.run_deals()
+        keys = ("status", "completeness", "empty_reason", "error_code")
+        self.assertEqual(
+            tuple(kept[key] for key in keys), ("ok", "partial", None, "cards_unparsed")
+        )
+        self.assertEqual(
+            tuple(capped[key] for key in keys),
+            ("failed", "partial", "not_loaded", "cards_unparsed"),
+        )
+        self.assertEqual(tuple(checked[key] for key in keys), ("ok", "complete", None, None))
+
     def test_a_block_sends_no_check(self) -> None:
         self.explore_error = BLOCKED
         result = self.run_deals(origins=["JFK", "BOS"], currency="USD")

@@ -762,6 +762,21 @@ class WatchTests(_State):
         self.assertEqual(result["errors"][0]["code"], "no_results")
         self.assertEqual(history.read_observations(), [])
 
+    def test_a_partly_loaded_search_reports_the_page_failure(self) -> None:
+        gaps = (
+            SearchError(SearchErrorCode.NO_RESULTS, "empty return page"),
+            SearchError(SearchErrorCode.CARDS_UNPARSED, "1 of 2 itinerary cards parsed."),
+        )
+        report = _flight_report(500.0)
+        report = replace(
+            report, queries=(replace(report.queries[0], page_errors=gaps),), coverage=None
+        )
+        stub = history.recorded_flights(lambda *args, **kw: report)
+        with patch("viajante.mcp_handlers.search_flights", stub):
+            result = watch.watch_price_tool("nyc-lon", kind="flight", params=self.params())
+        self.assertEqual(result["recorded"], 1)
+        self.assertEqual([error["code"] for error in result["errors"]], ["cards_unparsed"])
+
     def test_recording_failure_is_reported_not_called_no_offer(self) -> None:
         err = io.StringIO()
         with (

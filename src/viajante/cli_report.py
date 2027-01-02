@@ -757,6 +757,17 @@ def _print_split_report(report: SplitReport) -> None:
     print(f"  Extra searches: {report.extra_searches} of at most {report.max_extra_searches}")
     if report.error is not None:
         print(f"  ERROR: {report.error.message}")
+    for leg_row in report.legs:
+        label = f"{leg_row['origin']} -> {leg_row['destination']} {leg_row['departure_date']}"
+        failure = leg_row.get("error")
+        # A rate-limited leg is already reported as the search's own error.
+        if isinstance(failure, dict) and not (
+            failure["code"] == "no_results" or failure.get("rate_limited")
+        ):
+            print(f"  ERROR {label}: {failure['message']}")
+        gaps = leg_row.get("page_errors")
+        for gap in gaps if isinstance(gaps, list) else ():
+            print(f"  {label}  {gap['code']}: {gap['message']}")
     if not report.itineraries:
         print("  (no split itinerary from the quotes returned)")
     for number, itinerary in enumerate(report.itineraries, start=1):
@@ -874,11 +885,17 @@ def _print_explore_report(report: ExploreReport) -> None:
         query = failure.query
         place = query.destination if isinstance(query, FlightQuery) else "?"
         print(f"  ERROR pricing {place}: {failure.error.message}")
-    if report.error is not None and not report.destinations:
+    for partial in report.page_errors:
+        leg = partial.query.legs[0]
+        _print_page_errors((partial.error,), indent=f"  {leg.origin}-{leg.destination}  ")
+    if report.error is not None:
         print(f"  ERROR: {report.error.message}")
-        return
+    coverage = report.coverage
+    if coverage is not None and coverage.stopping_reason in ("rate_limited", "blocked"):
+        print(f"  {(coverage.unsearched or '').partition('; ')[0]}")
     if not report.destinations:
-        print("  (no destinations)")
+        if report.error is None:
+            print("  (no destinations)")
         return
     currency = report.currency
     for row in report.destinations:

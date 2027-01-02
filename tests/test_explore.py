@@ -41,6 +41,7 @@ from viajante.models import (
     RawJourneyLeg,
     RawLayover,
     RawSegment,
+    SearchError,
     SearchErrorCode,
 )
 from viajante.tfs import encode_explore_tfs
@@ -2210,6 +2211,33 @@ class MetroExploreTests(unittest.TestCase):
         self.assertTrue(report.error.rate_limited)
         self.assertEqual([row.iata for row in report.destinations], ["FCO"])
         self.assertIn("BGY", report.coverage.unsearched or "")
+        with redirect_stdout(io.StringIO()) as output:
+            _print_explore_report(report)
+        self.assertIn(f"ERROR: {report.error.message}", output.getvalue())
+        self.assertIn("not sent after rate limit: BGY\n", output.getvalue())
+        self.assertIn("from MXP", output.getvalue())
+
+    def test_a_metro_merge_keeps_the_partial_page_of_a_dearer_member(self):
+        class Source(FakeExploreSource):
+            def fetch(self, query: FlightQuery):
+                return (_card(price="€90" if query.origin == "MXP" else "€70"),)
+
+            def card_parse_error(self, query: FlightQuery):
+                if query.origin == "MXP":
+                    return SearchError(SearchErrorCode.CARDS_UNPARSED, "1 of 2 parsed.")
+                return None
+
+        source = Source((CompactExplorePlace("FCO", "Rome", "Italy"),))
+        report = search_explore("MIL", date(2026, 12, 1), days=7, currency="EUR", source=source)
+        self.assertEqual(report.destinations[0].origin_airport, "LIN")
+        stamped = stamp_search(dict(report.to_dict()))
+        self.assertEqual(
+            (stamped["status"], stamped["completeness"], stamped["error_code"]),
+            ("ok", "partial", "cards_unparsed"),
+        )
+        with redirect_stdout(io.StringIO()) as output:
+            _print_explore_report(report)
+        self.assertIn("MXP-FCO  cards_unparsed: 1 of 2 parsed.", output.getvalue())
 
     def test_nearby_with_a_metro_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "metro"):

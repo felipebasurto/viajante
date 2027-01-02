@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 from selectolax.lexbor import LexborHTMLParser
 
+from viajante import mcp_handlers
 from viajante.control import SearchCancelled, SearchDeadline
 from viajante.dates import search_dates, search_flex
 from viajante.envelope import stamp_search
@@ -35,6 +36,7 @@ from viajante.google_flights_public import (
     PublicGoogleFlightsHttpSource,
 )
 from viajante.google_flights_rpc import (
+    CompactExplorePlace,
     RawFlightCard,
     _looks_like_itinerary,
     _offered_itineraries,
@@ -1278,6 +1280,39 @@ class UnparsedCardTests(unittest.TestCase):
         self.assertIsNone(payload["empty_reason"])
         row = payload["queries"][0]
         self.assertEqual(row["page_errors"][0]["diagnostics"], {"seen": 2, "parsed": 1})
+
+    def test_explore_keeps_the_partial_page_and_is_not_replayed(self) -> None:
+        malformed = _itinerary_row("JFK", "LHR", 12, 900)
+        malformed[1] = None
+        page = _results_page([_itinerary_row("JFK", "LHR", 8, 420), malformed])
+
+        def source(**kwargs):
+            client = PublicGoogleFlightsHttpSource(
+                client=_FixedPage(page), sleep=lambda _: None, **kwargs
+            )
+            place = CompactExplorePlace("LHR", "London", "United Kingdom")
+            client.fetch_explore = lambda *args, **kw: (place,)
+            return client
+
+        mcp_handlers._CACHE.clear()
+        with patch("viajante.explore.GoogleFlightsHttpSource", source):
+            for _ in range(2):
+                payload = mcp_handlers.search_explore_tool("JFK", OUT.isoformat())
+                self.assertNotIn("cached", payload)
+            filtered = mcp_handlers.search_explore_tool("JFK", OUT.isoformat(), via="BOS")
+        self.assertEqual(payload["destinations"][0]["price"], 420)
+        (error,) = payload["page_errors"]
+        self.assertEqual(error["diagnostics"], {"seen": 2, "parsed": 1})
+        self.assertEqual((error["query"]["origin"], error["query"]["destination"]), ("JFK", "LHR"))
+        keys = ("status", "completeness", "empty_reason", "error_code")
+        self.assertEqual(
+            tuple(payload[key] for key in keys), ("ok", "partial", None, "cards_unparsed")
+        )
+        self.assertEqual(filtered["destinations"], [])
+        self.assertEqual(
+            tuple(filtered[key] for key in keys),
+            ("failed", "partial", "not_loaded", "cards_unparsed"),
+        )
 
     def test_every_card_failing_stays_markup_drift(self) -> None:
         first = _itinerary_row("JFK", "LHR", 8)

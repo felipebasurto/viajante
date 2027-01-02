@@ -463,8 +463,10 @@ at 3 per group (`other_currency_row_cap`); `omitted_other_currency` counts the
 rest and the CLI says so.
 
 The legs of all hubs are searched together in one batch, except with `--fetch detail`.
-A recorded Google cooldown stops the extra searches and the command exits
-non-zero. `--save` adds the report under `split_tickets`. The MCP tool is
+A recorded Google cooldown, or a rate limit on any search, stops the extra searches
+and the command exits non-zero. A leg whose page loaded only in part carries
+`page_errors` in `legs` and counts as a failed fetch below. The CLI prints failed
+and partly loaded legs. `--save` adds the report under `split_tickets`. The MCP tool is
 `search_split_tickets`; one-way routes use `via` / hubs, `trip="rt"` uses mixed
 one-ways. Over MCP it carries the result envelope: `ok` with any itinerary (`partial`
 if a fetch failed), the failure's status with `not_loaded` when none was found
@@ -727,7 +729,8 @@ the page's default one-adult economy state can be proven, so a non-default
 party or cabin is refused before networking. A metro origin (NYC, MIL, and the
 rest of the owned table) runs that catalog once per member airport, in order,
 and merges destinations: the cheapest fare is kept and `origin_airport` names
-the airport. A rate limit stops the airports that have not run. `--nearby`
+the airport. A rate limit stops the airports that have not run; the CLI names
+them and any airport catalog that failed. `--nearby`
 with a metro code is an error. `--top` above 30 is clamped to 30 and named in
 `warnings`. A catalog destination missing from the airport catalogue is skipped
 and named there too; with no other destination the result is `not_loaded`.
@@ -736,7 +739,9 @@ shopped over the public page as ordinary one-way searches on the start date
 only, even when `--month` names the rest of the month. An empty shop on
 that date is `not_loaded` with `shopped_date`. It is not `no_results` and not
 `provider_empty` for the month. A one-day shop that returns no cards stays
-`provider_empty`.
+`provider_empty`. A shop whose page loaded only in part is listed in the report's
+`page_errors`, each entry the error plus its `query`, even when a filter or the
+metro merge dropped that destination. The MCP envelope is then `partial`.
 `--exclude-regions` is explore-only and excludes
 destinations by owned IANA time-zone prefix. Unnamed sort is by price. A raw RPC status 13
 on the catalog stops the search and records the shared Google cooldown. Three catalog
@@ -772,7 +777,8 @@ skipped.
 one adult in economy. `new_deals` holds the fares from that search that meet
 every filter, with the Google Flights link and `observed_at`. `--no-verify`
 keeps Explore's own one-way fares and marks them `verified: false`; feed routes
-are always checked.
+are always checked. When an Explore fare that decides the outcome (kept unchecked,
+or over a price ceiling) came from a partly loaded page, the result is `partial`.
 
 **Dates.** Without `--start`, the search uses the first day of the second month
 ahead. It stays the same all month, so later runs compare like with like.
@@ -1087,7 +1093,7 @@ viajante watch jfk-lhr --remove
 A watch run records its own observation even when the global opt-in is off. It
 bypasses the MCP replay cache for a fresh search each time, respecting the
 Google cooldown and the single search lock. A failed, empty or rate-limited run
-records nothing. A proxy is never stored in a watch. Saving builds the watch's
+records nothing. `errors` lists failed queries and failed pages of a partly loaded one. A proxy is never stored in a watch. Saving builds the watch's
 queries first, so a bad route, date or filter is rejected and not persisted.
 Saving under an existing name replaces that watch. `--kind` is `flight` or
 `hotel`, the same words `history --kind` and the MCP tools use.
