@@ -9,17 +9,20 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Collection, Iterator, Optional, Sequence
+from itertools import islice
+from typing import Collection, Iterable, Iterator, Optional, Sequence
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 from xml.parsers import expat
 
 from viajante.airports import (
     _MAJOR_IATA,
+    _fold,
     is_known_iata,
     metro_members,
     metro_of,
     place_label_codes,
+    place_spellings,
 )
 from viajante.control import checkpoint
 from viajante.runtime import package_version
@@ -31,7 +34,10 @@ FEED_TIMEOUT_SECONDS = 15.0
 _PLACE_WORDS = 4
 _CODE_PAIR = re.compile(r"\b([A-Z]{3})\s?(?:-|–|—|→|/)\s?([A-Z]{3})\b")
 _WORD = re.compile(r"[^\W\d_][\w.'’-]*")
-_TAGS = re.compile(r"<[^>]*>")
+_TAGS = re.compile(r"<[^<>]*>")
+_TO = re.compile(r"\bto\b|→", re.IGNORECASE)
+_PLACE_END = re.compile(r"[,;:(|]")
+_CLAUSE_END = re.compile(r"[,;:()|]")
 _MONTHS = "january february march april may june july august september october november december"
 _MONTH = "|".join(f"{name}|{name[:3]}" for name in _MONTHS.split())
 _DATES = re.compile(
@@ -140,39 +146,92 @@ def _codes(words: Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(main, key=lambda c: metro.index(c) if c in metro else 99)) or codes
 
 
-def _leading_place(text: str) -> tuple[str, ...]:
-    words = _WORD.findall(re.split(r"[,(;:|]", text, maxsplit=1)[0])[:_PLACE_WORDS]
+def _leading_place(text: str, start: int, end: int) -> tuple[str, ...]:
+    stop = _PLACE_END.search(text, start, end)
+    words = [
+        word.group()
+        for word in islice(_WORD.finditer(text, start, stop.start() if stop else end), _PLACE_WORDS)
+    ]
     for size in range(len(words), 0, -1):
         if codes := _codes(words[:size]):
             return codes
     return ()
 
 
-def _homes_named(text: str, homes: Collection[str]) -> tuple[str, ...]:
-    found: list[str] = []
-    for part in re.split(r"[,(;:|)]", text):
-        words = _WORD.findall(part)
-        for size in range(_PLACE_WORDS, 0, -1):
-            for start in range(len(words) - size + 1):
-                found += [code for code in _codes(words[start : start + size]) if code in homes]
-    return tuple(dict.fromkeys(found))
+# (start, end, home codes) of one mention, in the order mentions are reported.
+_Mention = tuple[int, int, tuple[str, ...]]
 
 
-def _route(text: str, homes: Collection[str]) -> Optional[tuple[tuple[str, ...], tuple[str, ...]]]:
+def _home_starts(homes: Collection[str]) -> frozenset[str]:
+    """Folded first words of every label that can name a home airport."""
+    starts = {code.casefold() for code in homes}
+    for code in homes:
+        if metro := metro_of(code):
+            starts.add(metro.casefold())
+        starts.update(spelling.partition(" ")[0] for spelling in place_spellings(code))
+    return frozenset(starts)
+
+
+def _home_mentions(text: str, homes: Collection[str], starts: Collection[str]) -> list[_Mention]:
+    """Every mention of a home airport, in one pass: by clause, longest label first."""
+    folded = _fold(text)
+    if not any(start in folded for start in starts):
+        return []
+    found: list[_Mention] = []
+    offset = 0
+    for clause in _CLAUSE_END.split(text):
+        words = [(m.group(), offset + m.start(), offset + m.end()) for m in _WORD.finditer(clause)]
+        offset += len(clause) + 1
+        rows: list[tuple[int, _Mention]] = []
+        for index, (first, start, _) in enumerate(words):
+            if not first[0].isupper() or _fold(first).partition(" ")[0] not in starts:
+                continue
+            for size in range(1, min(len(words) - index, _PLACE_WORDS) + 1):
+                group = words[index : index + size]
+                codes = tuple(c for c in _codes([w for w, *_ in group]) if c in homes)
+                if codes:
+                    rows.append((-size, (start, group[-1][2], codes)))
+        found.extend(mention for _, mention in sorted(rows))
+    return found
+
+
+def _named(mentions: Iterable[_Mention]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(code for *_, codes in mentions for code in codes))
+
+
+def _route(
+    text: str, homes: Collection[str], starts: Collection[str]
+) -> Optional[tuple[tuple[str, ...], tuple[str, ...]]]:
     """(home origins, destination airports) of the first route a line names from a home airport."""
     for left, right in _CODE_PAIR.findall(text):
-        if (origins := _homes_named(left, homes)) and (codes := _codes([right])):
+        origins = tuple(dict.fromkeys(code for code in _codes([left]) if code in homes))
+        if origins and (codes := _codes([right])):
             return origins, codes
     if text.isupper():
         # Every word would look like a code. Title case keeps the place names readable.
         text = text.title()
-    for match in re.finditer(r"\bto\b|→", text, re.IGNORECASE):
-        before, after = text[: match.start()], text[match.end() :]
-        destination, _, tail = after.partition(" from ")
-        origins = _homes_named(before, homes) or _homes_named(tail, homes)
-        codes = _leading_place(destination)
-        if origins and codes:
+    arrows = _TO.finditer(text)
+    arrow = next(arrows, None)
+    if arrow is None or not (mentions := _home_mentions(text, homes, starts)):
+        return None
+    first_end = min(m[1] for m in mentions)
+    # Before the first mention, only a later " from " can still lead to a home.
+    last_from = text.rfind(" from ", 0, max(m[0] for m in mentions))
+    tail = -1
+    while arrow is not None:
+        end = arrow.end()
+        if tail < end:
+            tail = text.find(" from ", end)
+            if tail < 0:
+                tail = len(text)
+        if (first_end <= arrow.start() or tail <= last_from) and (
+            codes := _leading_place(text, end, tail)
+        ):
+            origins = _named(m for m in mentions if m[1] <= arrow.start()) or _named(
+                m for m in mentions if m[0] >= tail
+            )
             return origins, codes
+        arrow = next(arrows, None)
     return None
 
 
@@ -199,8 +258,10 @@ def feed_hints(body: bytes, homes: Collection[str]) -> tuple[int, list[FeedHint]
     rows = _items(body)
     today = date.today()
     hints = []
+    starts = _home_starts(homes)
     for title, detail in rows:
-        route = _route(title, homes) or _route(detail, homes)
+        checkpoint()
+        route = _route(title, homes, starts) or _route(detail, homes, starts)
         if route is None:
             continue
         dates = tuple(_dates(f"{title} {detail}"))
