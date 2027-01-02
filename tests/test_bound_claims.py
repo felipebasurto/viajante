@@ -86,6 +86,19 @@ class BoundClaimsTests(unittest.TestCase):
             {"kind": "currency", "text": "GBP 125.50"}, self.verify("GBP 125.50")["unowned"]
         )
 
+    def test_ordinary_words_are_not_lowercase_currencies(self):
+        evidence.record({"offers": [_flight()]})
+        for prose in ("top 3: 125.50 EUR", "125.50 EUR for all 3", "Try 2 bags, 125.50 eur"):
+            with self.subTest(prose=prose):
+                self.assertTrue(self.verify(prose)["ok"])
+        for wrong in ("TOP 125.50", "125.50 usd", "top 125.50 usd"):
+            with self.subTest(wrong=wrong):
+                self.assertFalse(self.verify("IB461 " + wrong)["ok"])
+        lira = _flight()
+        lira["evidence"]["currency"] = "TRY"
+        evidence.record({"offers": [lira]})
+        self.assertTrue(self.verify("125.50 try")["ok"])
+
     def test_facts_are_not_mined_from_metadata_or_inside_tokens(self):
         evidence.record({"offers": [_flight()]})
         for wrong in (

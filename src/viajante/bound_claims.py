@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any, Optional
 
 from viajante.airports import is_known_iata
@@ -20,13 +21,23 @@ _CLOCK_PAIR = re.compile(
 _FLIGHT = re.compile(r"\b(?:[A-Z][A-Z0-9]|[0-9][A-Z])[ -]?\d{1,4}[A-Z]?\b(?![.,]\d)")
 _ROUTE = re.compile(r"\b[A-Z]{3}(?:[ \t]*(?:->|→|–|-|\bto\b|\ba\b)[ \t]*[A-Z]{3})+\b")
 _CODE = re.compile(r"\b[A-Z]{3}\b")
-_MARK = r"(?i:[A-Z]{0,2}\$|[€£¥₹₩]|euros?|" + "|".join(sorted(ISO_4217_CODES)) + ")"
 _NUMBER = r"[+-]?\d+(?:[.,]\d+)*"
-_MONEY = re.compile(
-    rf"(?<!\w)(?<!\d[.,])(?:(?P<pre>{_MARK})[ \t]*(?P<a>{_NUMBER})"
-    rf"|(?P<b>{_NUMBER})[ \t]*(?P<post>{_MARK}))(?!\w|[.,]\d)"
-)
-_BEFORE_FARE = re.compile(rf"\b[A-Z]{{3}}(?=[ \t]+{_NUMBER}[ \t]*{_MARK}(?!\w))")
+# ISO codes that are ordinary words in prose ("top 3", "for all 2") unless in capitals.
+# ponytail: a fixed list of common English words. Upgrade: a dictionary of frequent words.
+_WORD_CODES = frozenset("ALL BAM BOB COP CUP GEL KGS MAD MOP PEN PHP RON RUB SOS TOP TRY".split())
+
+
+@lru_cache(maxsize=32)
+def _money_patterns(currency: object) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """Money claims, and an airport code just before one. The offer's own code fits any case."""
+    words = _WORD_CODES - {currency}
+    codes = "|".join(sorted(ISO_4217_CODES - words))
+    mark = r"(?:(?i:[A-Z]{0,2}\$|[€£¥₹₩]|euros?|" + codes + ")|" + "|".join(sorted(words)) + ")"
+    money = re.compile(
+        rf"(?<!\w)(?<!\d[.,])(?:(?P<pre>{mark})[ \t]*(?P<a>{_NUMBER})"
+        rf"|(?P<b>{_NUMBER})[ \t]*(?P<post>{mark}))(?!\w|[.,]\d)"
+    )
+    return money, re.compile(rf"\b[A-Z]{{3}}(?=[ \t]+{_NUMBER}[ \t]*{mark}(?!\w))")
 
 
 def _amount(raw: str) -> Optional[Decimal]:
@@ -143,11 +154,12 @@ def verify_flight_claims(
 
     # MAD can name an airport or the Moroccan dirham. With an explicit trailing
     # currency, preserve an adjacent airport as its own claim ("MAD 90 EUR").
-    rest = _BEFORE_FARE.sub(
+    money, before_fare = _money_patterns(currency)
+    rest = before_fare.sub(
         lambda m: m.group() + "|" if m.group() in facts["airport"] else m.group(),
         rest,
     )
-    for match in _MONEY.finditer(rest):
+    for match in money.finditer(rest):
         mark = (match.group("pre") or match.group("post")).upper()
         if mark in ("EURO", "EUROS"):
             mark = "EUR"
@@ -155,7 +167,7 @@ def verify_flight_claims(
         quoted = _amount(match.group("a") or match.group("b"))
         check("currency", match.group(), code == currency)
         check("amount", match.group(), quoted is not None and quoted == amount and code == currency)
-    rest = _MONEY.sub("|", rest)
+    rest = money.sub("|", rest)
 
     for code in _CODE.findall(rest):
         if code == currency:

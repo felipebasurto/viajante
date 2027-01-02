@@ -40,8 +40,19 @@ _MONEY_KEYS = frozenset(
         "price_per_km",
         "below_typical_low_amount",
         "prior_low",
+        "lowest",
+        "typical_range",
+        "delta",
+        "prices",
+        "price_per_night",
+        "taxes_and_fees",
+        "fee_per_person_night",
+        "alerted_price",
     }
 )
+# Owned fares only inside a calendar `summary`. Elsewhere `max_price` is the caller's cap
+# or a count of filtered deals.
+_SUMMARY_KEYS = frozenset({"min_price", "median_price", "max_price"})
 # Recommendation score maps reuse "price" as a key for a 0-1 score, not an amount.
 _SCORE_KEYS = frozenset({"breakdown", "weights"})
 # ponytail: `$` is USD and `¥` is JPY. C$/A$/NT$ share the glyph and are flagged
@@ -57,10 +68,12 @@ _GLYPH_CURRENCY = {
 _URL = re.compile(r"https?://[^\s)\]>\"'`]+")
 _ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _CODE = re.compile(r"\b[A-Z]{3}\b")
-_NUM = r"\d[\d,]*(?:\.\d+)?"
-_MONEY = re.compile(
-    rf"(?P<pre>[A-Z]{{3}}|[$€£¥₹₩])\s?(?P<a>{_NUM})|(?P<b>{_NUM})\s?(?P<post>[A-Z]{{3}}\b|[€£¥₹₩])"
-)
+_NUM = r"\d(?:[\d,]*\d)?(?:\.\d+)?"
+# Only real currencies match, so an airport code cannot consume the amount after it.
+_CASH = "(?:" + "|".join(sorted(KNOWN_CASH_CURRENCIES)) + ")"
+_POST = rf"{_CASH}\b|[€£¥₹₩]"
+_MONEY = re.compile(rf"(?P<pre>{_CASH}|[$€£¥₹₩])\s?(?P<a>{_NUM})|(?P<b>{_NUM})\s?(?P<post>{_POST})")
+_TRAILING = re.compile(rf"(?P<b>{_NUM})\s?(?P<post>{_POST})(?!\s?\d)")
 
 _lock = threading.Lock()
 _ledger: deque[Snapshot] = deque(maxlen=LEDGER_SIZE)
@@ -307,7 +320,8 @@ class _Owned:
             return
         elif isinstance(node, (int, float)):
             if key in _MONEY_KEYS:
-                self.amounts.setdefault(currency, set()).add(float(node))
+                # Drafts state a difference unsigned ("$100 cheaper"); the pattern reads no sign.
+                self.amounts.setdefault(currency, set()).add(abs(float(node)))
         elif isinstance(node, str):
             if node.startswith(("http://", "https://")):
                 self.texts.add(node)
@@ -324,7 +338,9 @@ class _Owned:
                 # A page's axes include airports and dates the provider never saw.
                 if child_key == "matrix" and node.get("mode") == "page":
                     continue
-                if child_key not in _SCORE_KEYS:
+                if key == "summary" and child_key in _SUMMARY_KEYS:
+                    self._walk(value, "price", currency)
+                elif child_key not in _SCORE_KEYS:
                     self._walk(value, str(child_key), currency)
         elif isinstance(node, (list, tuple)):
             for value in node:
@@ -357,6 +373,22 @@ def owns_amounts(amounts: Iterable[float], currency: str) -> bool:
     return bool(payloads) and all(
         any(entry.owned.owns_amount(value, currency) for entry in payloads) for value in amounts
     )
+
+
+def _money_claims(text: str) -> Iterable[tuple[str, str, str]]:
+    """Each (claim, currency mark, amount) in a draft."""
+    position = 0
+    while match := _MONEY.search(text, position):
+        mark = match.group("pre") or match.group("post")
+        amount = match.group("a") or match.group("b")
+        # MAD can name an airport or the Moroccan dirham. An explicit trailing currency
+        # that opens no amount of its own wins ("MAD 90 EUR").
+        if match.group("pre") and is_known_iata(mark):
+            trailing = _TRAILING.match(text, match.start("a"))
+            if trailing:
+                match, mark, amount = trailing, trailing.group("post"), trailing.group("b")
+        position = match.end()
+        yield match.group(0), mark, amount
 
 
 def verify_answer(answer: str, *, evidence_id: Optional[str] = None) -> dict[str, object]:
@@ -397,20 +429,15 @@ def verify_answer(answer: str, *, evidence_id: Optional[str] = None) -> dict[str
             flag("date", day)
     rest = _ISO_DATE.sub(" ", rest)
     money_codes: set[str] = set()
-    for match in _MONEY.finditer(rest):
-        mark = match.group("pre") or match.group("post")
-        code = _GLYPH_CURRENCY.get(mark, mark if mark in KNOWN_CASH_CURRENCIES else None)
-        if len(mark) == 3 and code is None:
-            continue
+    for text, mark, amount in _money_claims(rest):
+        code = _GLYPH_CURRENCY.get(mark, mark)
         checked += 1
-        text = match.group(0).strip()
-        value = float((match.group("a") or match.group("b")).replace(",", ""))
+        value = float(amount.replace(",", ""))
         if not any(entry.owned.owns_amount(value, code) for entry in payloads):
             flag("amount", text)
-        if code is not None:
-            money_codes.add(code)
-            if not any(code in entry.owned.currencies for entry in payloads):
-                flag("currency", text)
+        money_codes.add(code)
+        if not any(code in entry.owned.currencies for entry in payloads):
+            flag("currency", text)
     for code in _CODE.findall(rest):
         if code in money_codes or code in KNOWN_CASH_CURRENCIES or not is_known_iata(code):
             continue

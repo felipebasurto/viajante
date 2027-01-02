@@ -465,7 +465,7 @@ def _failed_report(
 def validate_hotel_search_args(queries: Sequence[HotelQuery], *, top: int, source: str) -> None:
     """Every check on search arguments alone, before any lock, fetch or state write.
 
-    Shared by `search_hotels`, `search_trip`, the MCP tool and saved watches so they reject the same input.
+    Shared by `search_hotels`, `search_trip`, the MCP tool and saved watches.
     """
     if not queries:
         raise ValueError("at least one query is required")

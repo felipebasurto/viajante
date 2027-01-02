@@ -2296,8 +2296,17 @@ class TripCliTests(unittest.TestCase):
         err = io.StringIO()
         with patch("viajante.trip.search_flights") as flights, redirect_stderr(err):
             code = main(
-                ["trip", self.route, "--hotel", "Melbourne", "--source", "skiplagged",
-                 "--entire-home", "--currency", "USD"]
+                [
+                    "trip",
+                    self.route,
+                    "--hotel",
+                    "Melbourne",
+                    "--source",
+                    "skiplagged",
+                    "--entire-home",
+                    "--currency",
+                    "USD",
+                ]
             )
         self.assertEqual(code, 1)
         self.assertIn("error: entire_home is not supported", err.getvalue())
