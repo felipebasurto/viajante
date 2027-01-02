@@ -462,6 +462,7 @@ proven timing. Rows in other currencies and rows with an unknown total are cappe
 at 3 per group (`other_currency_row_cap`); `omitted_other_currency` counts the
 rest and the CLI says so.
 
+The legs of all hubs are searched together in one batch, except with `--fetch detail`.
 A recorded Google cooldown stops the extra searches and the command exits
 non-zero. `--save` adds the report under `split_tickets`. The MCP tool is
 `search_split_tickets`; one-way routes use `via` / hubs, `trip="rt"` uses mixed

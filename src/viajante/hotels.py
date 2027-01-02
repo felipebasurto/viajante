@@ -364,6 +364,9 @@ def _run_search(
     report_progress = progress or (lambda _: None)
     results: list[HotelQueryResult] = []
     fetch_limit = max(top * 3, 24)
+    prefetch = getattr(source, "prefetch", None)
+    if callable(prefetch):
+        prefetch(queries)
     for index, query in enumerate(queries):
         report_progress(
             f"[{index + 1}/{len(queries)}] {query.location} "

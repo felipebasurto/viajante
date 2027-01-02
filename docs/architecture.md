@@ -522,7 +522,8 @@ Three sources, one loop (`hotels.py`):
   `skiplagged.py`.
 
 MCP `stays` batches up to 8 hotel queries with their own location, dates,
-adults, and rooms (omitted occupancy inherits the top-level values). A
+adults, and rooms (omitted occupancy inherits the top-level values). On Google
+their price pages load in one batch, then their relevance pages in another. A
 multi-stay report adds `property_matrix`, matching normalized property title
 and address and listing each returned total in query order. Rows are sorted
 by name, never by price; a null means absent from that stay's returned offers,

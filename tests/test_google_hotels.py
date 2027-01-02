@@ -393,6 +393,58 @@ class PublicStayTests(unittest.TestCase):
         self.assertIn("Prague+vacation+rentals", client.get.call_args.args[0])
         client.post.assert_not_called()
 
+    def test_several_stays_share_one_batch_per_page_kind(self):
+        from dataclasses import replace
+
+        stays = [replace(QUERY, adults=n) for n in (2, 3, 4, 5)]
+        probe = GoogleHotelsSource(client=object(), currency="EUR", public_page=True)
+        pages, second = {}, set()
+        for stay in stays:
+            for wave, sort in enumerate(probe._sorts(stay)):
+                url = probe._public_url(stay, sort)
+                pages[url] = SweepHttpResponse(200, self.page(stay), url)
+                if wave:
+                    second.add(url)
+                elif stay.adults == 5:
+                    pages[url] = SweepHttpResponse(403, "", url)
+        lost = probe._public_url(stays[0], probe._sorts(stays[0])[0])
+
+        class Client:
+            def __init__(self):
+                self.batches, self.singles = [], []
+
+            def get(self, url, *, timeout):
+                self.singles.append(url)
+                return pages[url]
+
+            def get_many(self, urls, *, timeout):
+                self.batches.append(list(urls))
+                return [
+                    SweepHttpResponse(SWEEP_TRANSPORT_STATUS, "reset", u) if u == lost else pages[u]
+                    for u in urls
+                ]
+
+        def run(client):
+            source = GoogleHotelsSource(client=client, currency="EUR", public_page=True)
+            report = _run_search(
+                stays,
+                top=3,
+                source=source,
+                sleep=lambda _: None,
+                random_gen=Random(0),
+                now=lambda: datetime(2026, 8, 10),
+                provider="google-hotels",
+                currency="EUR",
+            )
+            return report.queries
+
+        batched, serial = Client(), Client()
+        serial.get_many = None
+        self.assertEqual(run(batched), run(serial))
+        self.assertEqual([len(batch) for batch in batched.batches], [4, 2])
+        self.assertLessEqual(set(batched.batches[1]), second)
+        self.assertEqual(batched.singles, [lost])
+
 
 class GoogleHotelsFetchTests(unittest.TestCase):
     def test_concurrent_forbidden_does_not_hide_sibling_rate_limit(self) -> None:

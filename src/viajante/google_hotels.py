@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Optional
+from typing import Optional, Sequence
 
 from viajante.control import SearchDeadline, checkpoint, note_cut
 from viajante.google_flights import (
@@ -105,6 +105,61 @@ class GoogleHotelsSource:
         self._widen = widen
         self._public_page = public_page
         self._cooldown = COOLDOWN_UNCHECKED
+        self._ready: dict[str, SweepHttpResponse] = {}
+        self._decoded: dict[str, tuple[SweepHttpResponse, HotelPage | Exception]] = {}
+
+    def _sorts(self, query: HotelQuery) -> list[Optional[int]]:
+        # A price-sorted page alone omits many properties relevant to local filters.
+        if self._widen or query.min_rating is not None or query.adults > 2 or query.rooms > 1:
+            return [SORT_LOWEST_PRICE, SORT_RELEVANCE]
+        return [SORT_LOWEST_PRICE]
+
+    def _public_url(self, query: HotelQuery, sort: Optional[int]) -> str:
+        params = hotel_navigation_params(
+            query, currency=self._currency, html_lang=self._html_lang, sort=sort
+        )
+        return f"{HOTELS_SEARCH_URL}?{params}"
+
+    def prefetch(self, queries: Sequence[HotelQuery]) -> None:
+        """Fetch several stays' public pages together for the ``fetch`` calls that follow.
+
+        Price pages go in one batch, then the relevance pages of the stays whose price page
+        loaded or was empty. A page lost in transit, cut by the deadline or left unsent is
+        dropped, so ``fetch`` handles that stay as it would alone.
+        """
+        getter = getattr(self._ensure_client(), "get_many", None)
+        if not self._public_page or len(queries) < 2 or not callable(getter):
+            return
+        pending = list(queries)
+        for wave in range(2):
+            jobs = {
+                self._public_url(query, self._sorts(query)[wave]): query
+                for query in pending
+                if len(self._sorts(query)) > wave
+            }
+            if not jobs:
+                return
+            try:
+                checkpoint()
+                responses = getter(list(jobs), timeout=self._timeout)
+            except Exception:
+                return
+            pending = []
+            blocked = any(is_rate_limited_response(r) for r in responses)
+            for (url, query), response in zip(jobs.items(), responses, strict=True):
+                if response.deadline or _transient(response) or not response.request_sent:
+                    continue
+                self._ready[url] = response
+                outcome: HotelPage | Exception
+                try:
+                    outcome = self._page(response, url, (query, self._currency))
+                except Exception as exc:
+                    outcome = exc
+                self._decoded[url] = (response, outcome)
+                if isinstance(outcome, (HotelPage, EmptyHotelResults)):
+                    pending.append(query)
+            if blocked:
+                return
 
     def fetch(
         self,
@@ -114,18 +169,12 @@ class GoogleHotelsSource:
     ) -> HotelPage:
         del applied
         client = self._ensure_client()
-        # A price-sorted page alone omits many properties relevant to local filters.
-        sorts: list[Optional[int]] = [SORT_LOWEST_PRICE]
-        if self._widen or query.min_rating is not None or query.adults > 2 or query.rooms > 1:
-            sorts.append(SORT_RELEVANCE)
+        sorts = self._sorts(query)
         posts: list[SweepPost] = []
         urls: list[str] = []
         for sort in sorts:
             if self._public_page:
-                params = hotel_navigation_params(
-                    query, currency=self._currency, html_lang=self._html_lang, sort=sort
-                )
-                urls.append(f"{HOTELS_SEARCH_URL}?{params}")
+                urls.append(self._public_url(query, sort))
                 continue
             url, body = build_hotels_request(
                 query, html_lang=self._html_lang, currency=self._currency, sort=sort
@@ -134,13 +183,20 @@ class GoogleHotelsSource:
             urls.append(url)
 
         def decode(response: SweepHttpResponse, url: str) -> HotelPage:
+            held = self._decoded.pop(url, None)
+            if held is not None and held[0] is response:
+                if isinstance(held[1], Exception):
+                    raise held[1]
+                return held[1]
             return self._page(response, url, (query, self._currency) if self._public_page else None)
 
         def send(indices: list[int]) -> list[SweepHttpResponse]:
             if not self._public_page:
                 return dispatch_posts(client, [posts[i] for i in indices], timeout=self._timeout)
-            # Public pages are always sequential, including a rating threshold.
+            # One stay's public pages are sequential, including a rating threshold.
             (index,) = indices
+            if (ready := self._ready.pop(urls[index], None)) is not None:
+                return [ready]
             try:
                 return [client.get(urls[index], timeout=self._timeout)]
             except SearchDeadline:

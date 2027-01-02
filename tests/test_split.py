@@ -360,7 +360,7 @@ class HubSplitTests(unittest.TestCase):
             search=fake,
         )
         self.assertEqual(report.hubs, ("LAX", "SFO"))
-        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual([len(call) for call in fake.calls], [4])
         self.assertEqual(report.extra_searches, 4)
         self.assertEqual(report.max_extra_searches, 4)
         self.assertEqual(
@@ -407,16 +407,34 @@ class HubSplitTests(unittest.TestCase):
 
     def test_a_rate_limited_hub_stops_the_remaining_hubs(self) -> None:
         limited = _rate_limited_failure(FlightQuery("JFK", "LAX", DAY))
-        fake = FakeSearch({("JFK", "LAX", DAY): limited})
+        table = {("JFK", "LAX", DAY): limited}
+        for hub in ("SFO", "ORD"):
+            table[("JFK", hub, DAY)] = table[(hub, "NRT", DAY)] = limited
+        for fetch in ("sweep", "detail"):
+            fake = FakeSearch(table)
+            report = search_split_tickets(
+                FlightQuery("JFK", "NRT", DAY),
+                packaged=_packaged_via("LAX"),
+                via=["LAX", "SFO", "ORD"],
+                fetch=fetch,
+                search=fake,
+            )
+            self.assertEqual(len(fake.calls), 1)
+            self.assertEqual([row["hub"] for row in report.skipped_hubs], ["SFO", "ORD"])
+            self.assertTrue(report.error and report.error.rate_limited)
+
+    def test_a_hub_answered_in_the_same_batch_as_a_rate_limit_is_kept(self) -> None:
+        table = {**_hub_table(), ("JFK", "SFO", DAY): _rate_limited_failure(None)}
         report = search_split_tickets(
             FlightQuery("JFK", "NRT", DAY),
             packaged=_packaged_via("LAX"),
-            via=["LAX", "SFO", "ORD"],
-            search=fake,
+            via=["SFO", "LAX"],
+            search=FakeSearch(table),
         )
-        self.assertEqual(len(fake.calls), 1)
-        self.assertEqual([row["hub"] for row in report.skipped_hubs], ["SFO", "ORD"])
+        self.assertEqual(report.hubs, ("SFO", "LAX"))
+        self.assertEqual(len(report.itineraries), 1)
         self.assertTrue(report.error and report.error.rate_limited)
+        self.assertEqual(report.coverage.stopping_reason, "rate_limited")
 
     def test_a_rate_limit_on_the_outbound_does_not_search_the_return(self) -> None:
         limited = _rate_limited_failure(FlightQuery("JFK", "LAX", DAY))
@@ -699,7 +717,7 @@ class ViaTests(unittest.TestCase):
         self.assertEqual(report.hubs, ("LAX", "SFO", "ORD", "SEA", "DEN"))
         self.assertEqual(report.hubs_source, "user")
         self.assertEqual(report.max_hubs, 5)
-        self.assertEqual(len(fake.calls), 5)
+        self.assertEqual([len(call) for call in fake.calls], [10])
         self.assertEqual(report.skipped_hubs, ())
         self.assertEqual(len(report.itineraries), 1)
 

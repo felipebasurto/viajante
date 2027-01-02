@@ -376,7 +376,7 @@ lead with hidden_city true rows and confirm on booking_url; Viajante does not bo
 
 ## Split tickets
 
-search_split_tickets is opt-in and costs extra searches (capped, sequential, stopped at the
+search_split_tickets is opt-in and costs extra searches (capped, batched across hubs, stopped at the
 first recorded cooldown). It builds separately ticketed itineraries only from real one-way
 quotes it fetched: a one-way via a connection airport (`via`, up to 5 IATA codes, or layover
 airports seen in the packaged results) or a round trip as two one-ways. Every itinerary says
