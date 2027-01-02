@@ -20,6 +20,7 @@ from viajante.airports import route_distance_km
 from viajante.cli import main
 from viajante.control import SearchControl, active
 from viajante.deals import SEEN_FILE, default_start, search_deals
+from viajante.deals_cli import _print_deal
 from viajante.evidence import find_offer, verify_answer
 from viajante.feeds import FeedError
 from viajante.flights import search_flights
@@ -380,6 +381,19 @@ class DealTests(unittest.TestCase):
         code, out, err = cli("--quiet-when-empty")
         self.assertEqual((code, out), (0, ""))
         self.assertTrue(err.startswith("ok: "))
+
+    def test_cli_prints_large_fares_in_full(self) -> None:
+        deal = {
+            **self.run_deals()["new_deals"][0],
+            "price": 8765432.0,
+            "currency": "IDR",
+            "price_per_km": 12345.6789,
+        }
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _print_deal(deal)
+        self.assertIn("8765432 IDR", out.getvalue())
+        self.assertIn("12345.6789/km", out.getvalue())
 
     def test_cli_names_a_source_that_failed_while_the_rest_answered(self) -> None:
         def cli() -> tuple[int, str, str]:

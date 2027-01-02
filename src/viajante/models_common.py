@@ -47,6 +47,11 @@ def format_money(amount: float, currency: str, *, width: int = 0) -> str:
     return f"{number} {unit}"
 
 
+def format_amount(amount: float) -> str:
+    """Plain digits at any size, keeping cents: no exponent and no trailing zeros."""
+    return f"{amount:.4f}".rstrip("0").rstrip(".")
+
+
 def vs_typical(price: float, typical: Optional[float]) -> Optional[VsTypical]:
     """Coarse label against an owned typical. None when there is no typical."""
     if typical is None or typical <= 0:

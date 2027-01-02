@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -2516,6 +2517,33 @@ class IncompleteEvidencePrintTests(unittest.TestCase):
         flexed = buffer.getvalue()
         self.assertIn("scope_bound: public_page_outbound_limit 8", flexed)
         self.assertIn("cards_unparsed: 2 cards skipped (seen 4, parsed 2)", flexed)
+
+    def test_round_trip_flex_prints_the_return_leg(self) -> None:
+        back = FUTURE_DATE + timedelta(days=7)
+        legs = (
+            RawJourneyLeg("08:00", "20:00", "7 hr", "Nonstop"),
+            RawJourneyLeg("11:15", "14:30", "8 hr", "Nonstop"),
+        )
+        flex = FlexSearchReport(
+            searched_at=SEARCHED_AT,
+            origin="JFK",
+            destination="LHR",
+            around=FUTURE_DATE,
+            flex_days=1,
+            start_date=FUTURE_DATE,
+            end_date=FUTURE_DATE,
+            days=(DatePriceRow(departure_date=FUTURE_DATE, return_date=back, price=129.0),),
+            chosen_date=FUTURE_DATE,
+            return_date=back,
+            offers=(replace(_offer(), legs=legs),),
+            currency="USD",
+            trip="rt",
+            nights=7,
+        )
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _print_flex_report(flex)
+        self.assertRegex(buffer.getvalue(), r"return  8 hr .*11:15 -> 14:30")
 
 
 class ModuleEntryTests(unittest.TestCase):

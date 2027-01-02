@@ -1008,14 +1008,16 @@ is `failed` / `blocked` with `error_code` `incomplete_identity`. `observed_at` i
 ledger (caller-typed values stripped); `check_failed` and `incomplete_identity` are not.
 
 The query (the offer's evidence query, or `--query FILE`) is replayed: cabin,
-stops, bags, carry-on and airline or alliance filters ride the search request.
+stops, bags, carry-on and airline or alliance filters ride the search request,
+as do `less_emissions` and `hide_separate_tickets` from its `google_filters`.
 A `price_cap` in it is not sent; instead a matched fresh offer that breaks it is
 reported in `filter_violations` (`price_cap`, and for locally provable cases
 `max_stops`, `airlines`, `exclude_airlines`). `filters_replayed` lists what rode the
 request and `filters_checked` what was only checked locally (`price_cap` is never
 sent). `max_stops` and `exclude_airlines` breaches are defensive, because the search
-already applies them; an `airlines` allow list passes when any carrier on the offer
-is allowed, as in the search. Cabin, carry-on and alliance filters are proven by the
+already applies them; an `airlines` allow list passes when any carrier on the offer,
+codeshares included, is allowed, as in the search. With `alliances` also named, or
+with no carrier codes on the fresh offer, `airlines` reports no breach. Cabin, carry-on and alliance filters are proven by the
 fresh page's echo, not on the offer. With `--allow-loose-match`, a connecting leg without segments is still
 `incomplete_identity` (its stops cannot be compared); origin and destination are
 compared in every match. `incomplete_identity`, `check_failed` and input errors are
@@ -1501,7 +1503,8 @@ packaged journeys. `min_stay_hours` checks elapsed time in UTC over each of
 these intervals. A calendar day can span fewer or more than 24 hours.
 Fewer than two journeys is unknown. No stay is inferred after the final flight.
 `travel_start`/`travel_end` still bound query departure dates; `arrive_before`
-and `depart_after` still test the existing local-clock bounds. Chronology
+and `depart_after` test the local clocks of every journey, as the search does.
+One proven failure fails a check even when other evidence is unknown. Chronology
 alone does not prove connection protection, immigration requirements or
 sufficient time to change airports. Unknown never means compliant.
 

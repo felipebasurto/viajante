@@ -23,7 +23,13 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from viajante.airports import airport_geo
-from viajante.carriers import _passes_airline_filters, parse_airline_codes, parse_alliances
+from viajante.carriers import (
+    _airline_filter_hit,
+    _passes_airline_filters,
+    local_airlines,
+    parse_airline_codes,
+    parse_alliances,
+)
 from viajante.envelope import _FAILURE_PRIORITY, _failure_status
 from viajante.flights import every_package, search_flights
 from viajante.google_flights_rpc import RawFlightCard
@@ -31,6 +37,7 @@ from viajante.models import (
     FlightLeg,
     FlightQuery,
     MultiCity,
+    ProviderShop,
     QueryFailure,
     RoundTrip,
     SearchError,
@@ -39,6 +46,7 @@ from viajante.models import (
     Trip,
     normalize_currency,
 )
+from viajante.models_common import format_amount
 from viajante.models_common import require_mapping as _mapping
 from viajante.parsers import clock_minutes as _clock_minutes
 from viajante.parsers import normalize_clock, parse_stops_count
@@ -61,6 +69,8 @@ CAVEAT = (
 )
 _FLIGHT_NUMBER = re.compile(r"^([A-Z0-9]{2})0*(\d+[A-Z]?)$")
 _SHOP_KEYS = ("adults", "cabin")
+# Page options with no local check. The other google_filters only pre-trim the page.
+_ECHO_ONLY = ("less_emissions", "hide_separate_tickets")
 
 
 @dataclass(frozen=True)
@@ -323,7 +333,11 @@ def _trip_from_query(query: Mapping[str, Any]) -> Trip:
             **head, return_date=day(query.get("return_date"), "query.return_date"), **shop
         )
     if kind == "one-way":
-        return FlightQuery(**head, **shop)
+        sent = _mapping(query.get("google_filters") or {}, role="query.google_filters")
+        echo = {key: True for key in _ECHO_ONLY if sent.get(key) is True}
+        if any(not isinstance(sent.get(key, False), bool) for key in _ECHO_ONLY):
+            raise ValueError("query.google_filters options must be true or false")
+        return FlightQuery(**head, **shop, provider=ProviderShop(**echo) if echo else None)
     raise ValueError(f"query.trip must be one-way, rt, or multi, not {kind!r}")
 
 
@@ -518,7 +532,11 @@ def _prepare(
 
 
 def _violations(
-    fresh: Mapping[str, Any], journeys: tuple, trip: Trip, price_cap: Optional[int]
+    fresh: Mapping[str, Any],
+    journeys: tuple,
+    trip: Trip,
+    price_cap: Optional[int],
+    codes: Optional[tuple[str, ...]],
 ) -> list[str]:
     """Replayed filters the fresh offer provably no longer satisfies. Unknown is not a breach."""
     found: list[str] = []
@@ -528,7 +546,8 @@ def _violations(
         if row.get("segments") and len(journey) - 1 > leg.max_stops:
             found.append("max_stops")
             break
-    # The search's own rule: any carrier on the card may satisfy an allow list.
+    # The search's own rule: any carrier on the card, codeshares included, may satisfy
+    # an allow list.
     card = RawFlightCard(
         airline=fresh.get("airline"),
         departure=None,
@@ -536,13 +555,19 @@ def _violations(
         duration=None,
         stops=None,
         price=None,
-        airline_codes=tuple(s.carrier for journey in journeys for s in journey if s.carrier),
+        airline_codes=codes
+        or tuple(s.carrier for journey in journeys for s in journey if s.carrier),
     )
-    allowed = getattr(trip, "airlines", None)
-    barred = getattr(trip, "exclude_airlines", None)
-    if allowed and not _passes_airline_filters(card, airlines=allowed, exclude_airlines=None):
+    allowed = local_airlines(trip)
+    barred = trip.exclude_airlines
+    # Without codes a name miss proves nothing: the alias table is partial.
+    if (
+        allowed
+        and card.airline_codes
+        and not _passes_airline_filters(card, airlines=allowed, exclude_airlines=None)
+    ):
         found.append("airlines")
-    if barred and not _passes_airline_filters(card, airlines=None, exclude_airlines=barred):
+    if barred and any(_airline_filter_hit(card, token) for token in barred):
         found.append("exclude_airlines")
     return found
 
@@ -613,6 +638,8 @@ def recheck_offer(
     segments = [s for journey in old for s in journey]
     loose = basis == "carrier_times"
     notes: list[str] = []
+    provider = getattr(trip, "provider", None)
+    echo_only = dict(provider.to_dict()) if provider else {}
     out: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "checked_at": None,
@@ -638,7 +665,8 @@ def recheck_offer(
                 "alliances",
                 "exclude_alliances",
             ),
-        ),
+        )
+        + list(echo_only),
         "filters_checked": _named(
             prep.query, ("price_cap", "max_stops", "airlines", "exclude_airlines")
         ),
@@ -700,6 +728,7 @@ def recheck_offer(
             currency=own,
             country=country,
             proxy=proxy,
+            **echo_only,
         )
     out["checked_at"] = _stamp(report.searched_at)
     out["fetch_backend"] = report.fetch_backend
@@ -714,6 +743,13 @@ def recheck_offer(
         return _search_failed(out, error)
 
     fresh: list[Mapping[str, Any]] = [item.to_dict(report.currency) for item in result.offers]
+    codes = {
+        id(item): offer.airline_codes for item, offer in zip(fresh, result.offers, strict=True)
+    }
+
+    def broken(item: Mapping[str, Any], journeys: tuple) -> list[str]:
+        return _violations(item, journeys, trip, prep.price_cap, codes[id(item)])
+
     complete = []
     for item in fresh:
         if len(item["legs"]) != len(old):
@@ -752,9 +788,7 @@ def recheck_offer(
             current=None,
             reason="ambiguous_identity",
             candidates=[
-                _candidate(
-                    d, report.currency, j, filter_violations=_violations(d, j, trip, prep.price_cap)
-                )
+                _candidate(d, report.currency, j, filter_violations=broken(d, j))
                 for d, j in identical
             ],
         )
@@ -770,7 +804,7 @@ def recheck_offer(
                 "clocks were compared."
             )
         found, journeys = identical[0]
-        out["filter_violations"] = _violations(found, journeys, trip, prep.price_cap)
+        out["filter_violations"] = broken(found, journeys)
         return _found(out, found, report.currency, price, "identical")
 
     # A page that failed may have held the original, so its absence proves nothing.
@@ -802,7 +836,7 @@ def recheck_offer(
     if close:
         close.sort(key=lambda row: (-row[0][0], row[0][1], row[1]["price"]))
         _, found, journeys, differences = close[0]
-        violations = _violations(found, journeys, trip, prep.price_cap)
+        violations = broken(found, journeys)
         if allow_substitute:
             out["differences"] = differences
             out["filter_violations"] = violations
@@ -886,10 +920,10 @@ def format_recheck(result: Mapping[str, Any]) -> str:
     basis = "loose carrier_times" if result.get("loose_match") else result["match_basis"]
     when = f"checked {result['checked_at']}, {basis}" if result["checked_at"] else "no search sent"
     lines = [f"{result['outcome']}  ({when})"]
-    lines.append(f"  previous {previous['price']:g} {previous['currency']}")
+    lines.append(f"  previous {format_amount(previous['price'])} {previous['currency']}")
     current = result.get("current")
     if current:
-        lines.append(f"  current  {current['price']:g} {current['currency']}")
+        lines.append(f"  current  {format_amount(current['price'])} {current['currency']}")
     if result.get("reason"):
         lines.append(f"  reason   {result['reason']}")
     if result.get("error"):
@@ -911,7 +945,7 @@ def format_recheck(result: Mapping[str, Any]) -> str:
             f"{'+'.join(j['flight_numbers'] or ['?'])} {j['departure']}->{j['arrival']}"
             for j in row["journeys"]
         )
-        lines.append(f"  {label:<8} {row['price']:g} {row['currency']}  {times}")
+        lines.append(f"  {label:<8} {format_amount(row['price'])} {row['currency']}  {times}")
     lines.extend(f"  note     {note}" for note in result["notes"])
     lines.append(f"  {result['caveat']}")
     return "\n".join(lines)

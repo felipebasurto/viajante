@@ -361,8 +361,7 @@ def _format_leg_stops(leg: RawJourneyLeg) -> str:
     return label
 
 
-def _print_offer_legs(offer: FlightOffer, query: Trip) -> None:
-    expected = len(query.legs)
+def _print_offer_legs(offer: FlightOffer, expected: int) -> None:
     for index, leg in enumerate(offer.legs[1:], start=2):
         times = f"{_format_clock(leg.departure)} -> {_format_clock(leg.arrival)}"
         label = "return" if expected == 2 else f"leg {index}"
@@ -458,7 +457,7 @@ def _print_report(report, *, sort: FlightSearchSort = "ranked") -> None:
                 _print_google_flights_url(query_url, indent="  ")
             for offer in result.offers:
                 print(_format_offer_row(offer, currency))
-                _print_offer_legs(offer, result.query)
+                _print_offer_legs(offer, len(result.query.legs))
                 if offer.google_flights_url and offer.google_flights_url != query_url:
                     _print_google_flights_url(offer.google_flights_url)
             if result.offers:
@@ -971,6 +970,7 @@ def _print_flex_report(report: FlexSearchReport) -> None:
         print(f"  {gap}")
     for offer in report.offers:
         print(_format_offer_row(offer, report.currency))
+        _print_offer_legs(offer, 2 if report.trip == "rt" else 1)
         if offer.google_flights_url and offer.google_flights_url != report.google_flights_url:
             _print_google_flights_url(offer.google_flights_url)
     _print_google_flights_url(report.google_flights_url, indent="  ")

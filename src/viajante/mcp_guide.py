@@ -434,7 +434,8 @@ the final arrival with a named instant (an explicit offset is UTC, a naive time
 is local at the arrival airport) and chronological checks owned segment instants.
 min_stay_days and max_stay_days use owned dates between journeys. min_stay_hours tests
 elapsed hours in UTC at each intervening airport. Fewer than two journeys is unknown.
-Missing, ambiguous, and nonexistent civil times stay unknown.
+Missing, ambiguous, and nonexistent civil times stay unknown. depart_after and arrive_before
+test the local clocks of every journey.
 
 ## Re-checking an offer
 
@@ -456,7 +457,8 @@ not_loaded; incomplete_identity is failed and blocked. Caller-typed values are n
 owned evidence. It is not a booking guarantee; the price is confirmed only on the provider's own
 page.
 
-recheck_offer's query defaults to the offer's evidence query and is replayed. Its price_cap is not
+recheck_offer's query defaults to the offer's evidence query and is replayed, including
+less_emissions and hide_separate_tickets. Its price_cap is not
 sent: a break is listed in filter_violations, which also checks max_stops, airlines and
 exclude_airlines. filters_replayed lists what rode the request. A hand-built offer also needs query
 adults, cabin, max_stops and currency.

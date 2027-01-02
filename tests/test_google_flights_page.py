@@ -4,7 +4,8 @@ import _isolate  # noqa: F401
 import base64
 import json
 import unittest
-from datetime import date
+from dataclasses import replace
+from datetime import date, timedelta
 
 from viajante.google_flights_page import extract_ds1_data, parse_shopping_page, shared_page_tree
 from viajante.google_flights_rpc import (
@@ -294,6 +295,34 @@ class SelectedOutboundTfsTests(unittest.TestCase):
         undated = RawJourneyLeg("08:00", "23:00", segments=(RawSegment("MAD", "SIN"),))
         with self.assertRaisesRegex(ValueError, "lacks route or departure date"):
             encode_tfs_selected_outbound(trip, undated)
+
+    def test_connection_may_leave_a_local_day_early_across_the_date_line(self) -> None:
+        day = date(2027, 3, 10)
+        before = day - timedelta(days=1)
+        trip = RoundTrip("AKL", "LAX", day, day + timedelta(days=10))
+        first = RawSegment(
+            "AKL",
+            "HNL",
+            flight_number="NZ10",
+            departure_date=day,
+            carrier="NZ",
+            arrival_date=before,
+        )
+        second = RawSegment("HNL", "LAX", flight_number="HA10", departure_date=before, carrier="HA")
+
+        def encode(*segments: RawSegment) -> str:
+            return encode_tfs_selected_outbound(
+                trip, RawJourneyLeg("08:50", "06:30", segments=segments)
+            )
+
+        fields = _fields(base64.b64decode(encode(first, second)))
+        selected = [_fields(raw) for raw in _fields(fields[3][0])[4]]
+        self.assertEqual(selected[1][2], [before.isoformat().encode()])
+        encode(replace(first, arrival_date=None), second)
+        for late in (replace(first, arrival_date=day), replace(first, arrival_date=None)):
+            early = replace(second, departure_date=before - timedelta(days=1))
+            with self.assertRaisesRegex(ValueError, "go backwards"):
+                encode(late, early)
 
 
 if __name__ == "__main__":
