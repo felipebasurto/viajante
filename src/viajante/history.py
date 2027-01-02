@@ -358,6 +358,9 @@ def flight_observations(report: Any, args: Mapping[str, Any]) -> list[dict]:
 
 def hotel_observations(report: Any, args: Mapping[str, Any]) -> list[dict]:
     filters = {k: _plain(args[k]) for k in _HOTEL_FILTERS if args.get(k) is not None}
+    # Another order keeps other stays under `top`. The default stays out, as in older rows.
+    if args.get("sort", "price") != "price":
+        filters["sort"] = args["sort"]
     rows = []
     for result in report.queries:
         if not isinstance(result, HotelQuerySuccess) or not result.offers:

@@ -381,6 +381,25 @@ class DealTests(unittest.TestCase):
         self.assertEqual((code, out), (0, ""))
         self.assertTrue(err.startswith("ok: "))
 
+    def test_cli_names_a_source_that_failed_while_the_rest_answered(self) -> None:
+        def cli() -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            argv = ["deals", "--origin", "JFK", "--rss", FEED, "--since-last"]
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main([*argv, "--quiet-when-empty", "--json"])
+            return code, out.getvalue(), err.getvalue()
+
+        with patch("viajante.deals.fetch_feed", side_effect=FeedError("HTTP 500")):
+            cli()
+            code, out, err = cli()
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("HTTP 500", err)
+        self.assertNotIn("secret", err)
+        feed = b"<rss><channel><item><title>JFK-LHR</title></item></channel></rss>"
+        self.explore_error = SearchError(SearchErrorCode.MARKUP_DRIFT, "catalog unreadable")
+        with patch("viajante.deals.fetch_feed", return_value=feed):
+            self.assertEqual(cli(), (0, "", "explore JFK failed: catalog unreadable\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

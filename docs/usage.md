@@ -807,7 +807,8 @@ viajante deals --since-last --quiet-when-empty --json
 
 With `--quiet-when-empty` there is no output when nothing is new, and the exit
 code is 0. If Google blocked any of it, or the search failed, one line goes to
-stderr, so a broken schedule does not look like a quiet one.
+stderr, so a broken schedule does not look like a quiet one. A feed or Explore
+search that failed while the rest went on is named on stderr too.
 
 ### Run it on a schedule
 
@@ -1116,7 +1117,10 @@ To keep the current run's quotes across server restarts, pass
 Use `get_travel_memory` without arguments to list active snapshots or with
 `{"name":"jfk-lhr"}` to read one. Each run needs its own opt-in (1–168
 hours from observation). A complete, freshly recorded run can save one
-snapshot per watch, up to 256 KiB. Check `remembered` and `expires_at`.
+snapshot per watch, up to 256 KiB. A round trip or multi-city run qualifies
+when its only limit is the bounded set of candidates those searches read
+(`bounded_outbound_board`, `bounded_multi_city_leaders`); a failed page, a
+deadline or unloaded evidence still disqualifies it. Check `remembered` and `expires_at`.
 A failed refresh can leave an earlier snapshot intact. Always check
 `observed_at`. Historical quotes never establish current availability.
 

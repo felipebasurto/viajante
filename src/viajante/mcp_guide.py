@@ -513,7 +513,8 @@ the newest observation to its predecessor. prior_low compares to the lowest earl
 The comparison uses the full retained series before limit. Zero requires a strict drop.
 
 watch_price remember_hours (1-168) opts this run into a single historical snapshot per watch
-after a complete fresh search and successful recording. Check remembered. get_travel_memory()
+after a complete fresh search and successful recording. A round trip or multi-city search
+whose only limit is its bounded candidate set qualifies. Check remembered. get_travel_memory()
 lists unexpired snapshots and get_travel_memory(name) reads one locally. Check observed_at
 and expires_at even after a failed refresh. These quotes never prove current availability.
 Expiry hides quotes immediately. A later watch-file write prunes them. Removing or replacing

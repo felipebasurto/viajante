@@ -118,7 +118,8 @@ so keeping the cheapest k prefixes preserves the global top k. Count every
 prefix separately. A sorted arrival index lets departures with the same
 connection window share the count and prefix merge.
 
-`travel_memory.py` projects a complete watch run onto an allowlist and links
+`travel_memory.py` projects a complete watch run onto an allowlist. A run marked
+partial only by a bounded round-trip or multi-city search also qualifies. It links
 it to recorded observation IDs. A locked comparison of the saved watch
 prevents an in-flight run from overwriting a changed watch. The historical
 snapshot stays outside the live evidence ledger and the replay cache.

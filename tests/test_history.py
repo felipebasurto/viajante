@@ -261,6 +261,16 @@ class RecordingGateTests(_State):
         self.assertEqual(row["query_key"], older["query_key"])
         self.assertNotIn("less_emissions", row["filters"])
 
+    def test_hotel_distance_sort_splits_the_query_key(self) -> None:
+        report, base = _hotel_report(900.0), {"top": 1, "near": (38.7, -9.1)}
+        older, default, nearest = (
+            history.hotel_observations(report, {**base, **extra})[0]
+            for extra in ({}, {"sort": "price"}, {"sort": "distance"})
+        )
+        self.assertEqual(default["query_key"], older["query_key"])
+        self.assertNotEqual(nearest["query_key"], older["query_key"])
+        self.assertEqual(nearest["filters"]["sort"], "distance")
+
 
 class ImmutabilityAndBoundsTests(_State):
     def test_malformed_query_rows_are_skipped_and_preserved_on_append(self) -> None:
