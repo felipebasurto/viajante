@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from viajante.defaults import DEFAULT_QUERY_BUDGET, DEFAULT_SEEN_DAYS, ENV_RECORD
-from viajante.models_common import MAX_STOPS_CHOICES
+from viajante.models_common import MAX_STOPS_CHOICES, format_amount
 from viajante.profile import PROFILE_FIELDS, read_profile, update_profile
 from viajante.storage import write_json_atomic
 
@@ -147,9 +147,9 @@ def run_profile(args: argparse.Namespace) -> int:
 
 def _print_deal(deal: Mapping[str, Any]) -> None:
     dates = deal["departure_date"] + (f" / {deal['return_date']}" if deal["return_date"] else "")
-    facts = [f"{deal['price']:g} {deal['currency']}"]
+    facts = [f"{format_amount(deal['price'])} {deal['currency']}"]
     if deal["price_per_km"] is not None:
-        facts.append(f"{deal['price_per_km']:g}/km over {deal['distance_km']} km")
+        facts.append(f"{format_amount(deal['price_per_km'])}/km over {deal['distance_km']} km")
     if deal.get("below_typical_low_pct") is not None:
         facts.append(f"{deal['below_typical_low_pct']:g}% below typical low")
     if deal.get("drop_from_prior_low_pct") is not None:

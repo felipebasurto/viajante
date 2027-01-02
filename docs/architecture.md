@@ -471,7 +471,8 @@ route nor a retrieval date can supply a missing segment fact.
   status 13 on the catalog stops it and records the shared cooldown. An empty
   shop inside a `month` window is `not_loaded` for that date, not
   `provider_empty` for the month. A one-day shop that returns no cards stays
-  `provider_empty`.
+  `provider_empty`. Partly parsed shops go in the report's `page_errors`, beside
+  `pricing_errors`, so dropping or merging a destination cannot lose them.
 
 ## Hotels
 
@@ -522,7 +523,8 @@ Three sources, one loop (`hotels.py`):
   `skiplagged.py`.
 
 MCP `stays` batches up to 8 hotel queries with their own location, dates,
-adults, and rooms (omitted occupancy inherits the top-level values). A
+adults, and rooms (omitted occupancy inherits the top-level values). On Google
+their price pages load in one batch, then their relevance pages in another. A
 multi-stay report adds `property_matrix`, matching normalized property title
 and address and listing each returned total in query order. Rows are sorted
 by name, never by price; a null means absent from that stay's returned offers,

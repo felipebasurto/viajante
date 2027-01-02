@@ -220,8 +220,15 @@ class ValidateItineraryTests(unittest.TestCase):
                 "layovers": [],
             },
         ]
-        round_trip = validate_itinerary([packaged], {"depart_after": "09:00"}, currency="USD")
-        self.assertEqual(_status(round_trip, "depart_after"), "pass")
+        # The search applies both bounds to every journey of a package.
+        round_trip = validate_itinerary(
+            [packaged], {"depart_after": "09:00", "arrive_before": "18:00"}, currency="USD"
+        )
+        self.assertEqual(_status(round_trip, "depart_after"), "fail")
+        self.assertEqual(_status(round_trip, "arrive_before"), "pass")
+        packaged["offer"]["legs"][1]["segments"][0]["arrival"] = "19:00"
+        late = validate_itinerary([packaged], {"arrive_before": "18:00"}, currency="USD")
+        self.assertEqual(_status(late, "arrive_before"), "fail")
 
         later = _row(
             "LHR",
@@ -245,6 +252,61 @@ class ValidateItineraryTests(unittest.TestCase):
         report = validate_itinerary([row], {"claimed_fare_total": 96.0}, currency="USD")
         self.assertEqual(report.fare_total, 88.0)
         self.assertEqual(_status(report, "fare_total"), "fail")
+
+    def test_a_large_fare_mismatch_prints_in_full(self) -> None:
+        row = _row("JFK", "LHR", "2026-10-01", evidence_id="fare", price=8765432.0)
+        report = validate_itinerary([row], {"claimed_fare_total": 8765400}, currency="USD")
+        detail = next(check.detail for check in report.checks if check.constraint == "fare_total")
+        self.assertEqual(detail, "claimed 8765400; owned fares total 8765432")
+
+    def test_unknown_evidence_does_not_hide_a_proven_failure(self) -> None:
+        gap = _row(
+            "JFK",
+            "LHR",
+            "2026-10-01",
+            evidence_id="gap",
+            checked_bags=None,
+            carry_on=None,
+            segments=[_segment("JFK", "LHR", departure="", airline="")],
+        )
+        gap["offer"]["stops_count"] = None
+        del gap["offer"]["evidence"]["url_kind"]
+        broken = _row(
+            "LHR",
+            "CDG",
+            "2026-10-04",
+            evidence_id="broken",
+            checked_bags=0,
+            carry_on=0,
+            stops_count=2,
+            url_kind="none",
+            segments=[
+                _segment("LGW", "AMS", departure="05:00"),
+                _segment("AMS", "BRU"),
+                _segment("CRL", "CDG"),
+            ],
+        )
+        # A detail card keeps only its longest layover.
+        broken["offer"]["legs"][0]["layovers"] = [{"city": "Brussels", "hours": 10.0}]
+        constraints = {
+            "depart_after": "07:00",
+            "max_stops": 1,
+            "max_layover": 5,
+            "bags": 1,
+            "carry_on": 1,
+            "no_airport_changes": True,
+            "no_consecutive_same_operator": True,
+            "require_reproducible": True,
+        }
+        report = validate_itinerary([gap, broken], constraints, currency="USD")
+        self.assertEqual(set(report.violations), set(constraints))
+        alone = validate_itinerary([gap], constraints, currency="USD")
+        self.assertEqual(alone.violations, ())
+
+        gap["offer"]["price"] = None
+        other = _row("CDG", "NRT", "2026-10-06", evidence_id="gbp", currency="GBP")
+        mixed = validate_itinerary([gap, broken, other], {})
+        self.assertEqual(_status(mixed, "currency"), "fail")
 
     def test_non_finite_amounts_do_not_pass(self) -> None:
         nan_price = _row(

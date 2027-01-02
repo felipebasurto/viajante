@@ -8,7 +8,7 @@ from dataclasses import replace
 from decimal import Decimal
 from typing import Any, Optional, Sequence, Tuple
 
-from viajante.carriers import _normalize_airline, _passes_airline_filters
+from viajante.carriers import _normalize_airline, _passes_airline_filters, local_airlines
 from viajante.defaults import FLIGHT_SEARCH_SORTS as FLIGHT_SEARCH_SORTS
 from viajante.defaults import FLIGHT_SORTS, FlightSearchSort
 from viajante.defaults import FlightSort as FlightSort
@@ -217,6 +217,7 @@ def _normalize_offer(
         legs=legs,
         checked_bags=raw.checked_bags,
         carry_on=raw.carry_on,
+        airline_codes=raw.airline_codes,
     )
     if round_trip is not None:
         if not matches_trip_window(
@@ -263,14 +264,11 @@ def _shop_offers(
     max_stops = _trip_max_stops(trip)
     packaged = len(trip.legs) > 1
     shop_filters = package_shop_filters(filters, packaged)
-    # With alliances on the request the provider applied a unioned include;
-    # a card may qualify through an alliance member we cannot verify locally.
-    airlines = trip.airlines if not trip.alliances else None
     shared: dict[str, Any] = {
         **vars(shop_filters),
         "round_trip": trip if isinstance(trip, RoundTrip) else None,
         "baggage_buffer": baggage_buffer,
-        "airlines": airlines,
+        "airlines": local_airlines(trip),
         "exclude_airlines": trip.exclude_airlines,
         "bags": trip.bags,
         "carry_on": trip.carry_on,

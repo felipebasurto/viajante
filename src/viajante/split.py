@@ -10,7 +10,7 @@ Every part is a real quote from its own search. A leg price is never derived fro
 packaged price, never estimated, and never converted: totals are summed only when every
 part carries the same owned currency, otherwise the parts stay and the total is unknown.
 The search budget is capped, a recorded Google cooldown stops further searches, and
-searches run sequentially in the calling process.
+the legs of every hub share one batched search.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from viajante.models import (
     FlightOffer,
     FlightQuery,
     QueryFailure,
+    QueryResult,
     QuerySuccess,
     RoundTrip,
     SearchCoverage,
@@ -350,26 +351,83 @@ def _leg_rows(report: SearchReport, hub: Optional[str] = None) -> list[dict[str,
         if isinstance(result, QuerySuccess):
             row["offers"] = len(result.offers)
             row["raw_count"] = result.raw_count
+            if result.page_errors:
+                row["page_errors"] = [dict(error.to_dict()) for error in result.page_errors]
         elif isinstance(result, QueryFailure):
             row["error"] = dict(result.error.to_dict())
         rows.append(row)
     return rows
 
 
-def _rate_limited(reports: Sequence[SearchReport]) -> Optional[SearchError]:
-    for report in reports:
-        for result in report.queries:
-            if isinstance(result, QueryFailure) and result.error.rate_limited:
-                return result.error
+def _is_block(error: SearchError) -> bool:
+    return error.rate_limited or error.code == SearchErrorCode.BLOCKED
+
+
+def _stop_reason(error: SearchError) -> str:
+    return "rate_limited" if error.rate_limited else "blocked"
+
+
+def _block(reports: Sequence[SearchReport]) -> Optional[SearchError]:
+    """The provider block that stops further searches, a rate limit first."""
+    errors = [
+        error
+        for report in reports
+        for result in report.queries
+        for error in ((result.error,) if isinstance(result, QueryFailure) else result.page_errors)
+        if _is_block(error)
+    ]
+    for error in errors:
+        if error.rate_limited:
+            return error
     state = rate_limit_status()
-    if state is not None:
-        return SearchError(
-            SearchErrorCode.BLOCKED,
-            rate_limit_advice(state, sent=False),
-            rate_limited=True,
-            retry_until=state["until"],
-        )
-    return None
+    if state is None:
+        return errors[0] if errors else None
+    return SearchError(
+        SearchErrorCode.BLOCKED,
+        rate_limit_advice(state, sent=False),
+        rate_limited=True,
+        retry_until=state["until"],
+    )
+
+
+def _batched_legs(
+    search: SearchFn,
+    plans: Sequence[list[FlightQuery]],
+    head_bounds: Mapping[str, object],
+    tail_bounds: Mapping[str, object],
+    shop: Mapping[str, object],
+) -> tuple[SearchFn, set[FlightQuery], set[FlightQuery]]:
+    """Search every hub's legs in one call per set of bounds.
+
+    Returns a search that answers per hub from that, the legs searched, and those of them
+    that were not blocked.
+    """
+    if head_bounds == tail_bounds:
+        groups = [(head_bounds, [trip for plan in plans for trip in plan])]
+    else:
+        groups = [
+            (head_bounds, [plan[0] for plan in plans]),
+            (tail_bounds, [trip for plan in plans for trip in plan[1:]]),
+        ]
+    found: dict[FlightQuery, QueryResult] = {}
+    last: Optional[SearchReport] = None
+    for bounds, trips in groups:
+        if last is not None and _block([last]) is not None:
+            break
+        last = search(trips, top=SPLIT_LEG_TOP, sort="fare", **shop, **bounds)
+        found.update(zip(trips, last.queries, strict=True))
+
+    def answer(trips: Sequence[FlightQuery], **kwargs) -> SearchReport:
+        if last is None or any(trip not in found for trip in trips):
+            return search(trips, **kwargs)
+        return replace(last, queries=tuple(found[trip] for trip in trips), coverage=None)
+
+    answered = {
+        trip
+        for trip, row in found.items()
+        if not (isinstance(row, QueryFailure) and _is_block(row.error))
+    }
+    return answer, set(found), answered
 
 
 def _one_way(source: FlightQuery | RoundTrip, origin: str, destination: str, day: date, stops: int):
@@ -459,7 +517,7 @@ def search_split_tickets(
     to try (all of them unless ``max_hubs`` says fewer); unnamed, hubs are discovered from
     the packaged layovers. Extra searches are capped (``max_hubs`` hubs of 2
     queries, or 3 with ``allow_overnight``; mixed one-ways use 2) and stop at the first
-    recorded rate limit.
+    rate limit or provider block.
     """
     kind, named_via = validate_split_request(
         query,
@@ -495,8 +553,8 @@ def search_split_tickets(
     skipped: list[Mapping[str, str]] = []
     tried: list[str] = []
     extra = 0
-    error: Optional[SearchError] = _rate_limited(reports)
-    stopping = "rate_limited" if error else "completed_scope"
+    error: Optional[SearchError] = _block(reports)
+    stopping = "completed_scope"
     hubs_source: Optional[Literal["user", "packaged_layovers"]] = None
     max_hubs = max_hubs or (len(named_via) if named_via else DEFAULT_SPLIT_HUBS)
     max_extra = 2 if kind == "mixed_one_ways" else max_hubs * (3 if allow_overnight else 2)
@@ -525,8 +583,7 @@ def search_split_tickets(
             extra += len(trips)
             reports.append(report)
             legs.extend(_leg_rows(report))
-            error = _rate_limited([report])
-            stopping = "rate_limited" if error else stopping
+            error = _block([report])
             found, short = pair_mixed_one_ways(report, baseline, keep=keep)
             itineraries.extend(found)
             rejected.update(short)
@@ -547,32 +604,47 @@ def search_split_tickets(
         if not candidates and error is None:
             stopping = "no_hub_candidates"
         minutes = round(min_connection_hours * 60)
+        days = [query.departure_date]
+        if allow_overnight:
+            days.append(query.departure_date + timedelta(days=1))
+        plans = {
+            hub: [
+                _one_way(query, query.origin, hub, query.departure_date, leg_max_stops),
+                *(_one_way(query, hub, query.destination, day, leg_max_stops) for day in days),
+            ]
+            for hub in candidates[:max_hubs]
+        }
+        head_bounds = search_bounds(filters, end="first")
+        tail_bounds = search_bounds(filters, end="last")
+        legs_search: SearchFn = search
+        searched: set[FlightQuery] = set()
+        answered: set[FlightQuery] = set()
+        if error is None and len(plans) > 1 and fetch != "detail":
+            legs_search, searched, answered = _batched_legs(
+                search, list(plans.values()), head_bounds, tail_bounds, shop
+            )
         for index, hub in enumerate(candidates):
             if index >= max_hubs:
                 skipped.append({"hub": hub, "reason": "hub_cap"})
                 stopping = "hub_cap" if stopping == "completed_scope" else stopping
                 continue
-            if error is not None:
-                skipped.append({"hub": hub, "reason": "rate_limited"})
+            if error is not None and answered.isdisjoint(plans[hub]):
+                skipped.append({"hub": hub, "reason": _stop_reason(error)})
                 continue
-            trips = [_one_way(query, query.origin, hub, query.departure_date, leg_max_stops)]
-            days = [query.departure_date]
-            if allow_overnight:
-                days.append(query.departure_date + timedelta(days=1))
-            trips += [_one_way(query, hub, query.destination, day, leg_max_stops) for day in days]
+            trips = plans[hub]
             report_progress(f"split: {query.origin}-{hub}-{query.destination} as two tickets")
-            head_bounds = search_bounds(filters, end="first")
-            tail_bounds = search_bounds(filters, end="last")
             if head_bounds == tail_bounds:
-                report = search(trips, top=SPLIT_LEG_TOP, sort="fare", **shop, **head_bounds)
+                report = legs_search(trips, top=SPLIT_LEG_TOP, sort="fare", **shop, **head_bounds)
                 extra += len(trips)
             else:
-                # ponytail: with named clock bounds a hub costs two sequential sweeps instead of
-                # one. Upgrade: merge them once the provider takes per-query clock filters.
-                head = search(trips[:1], top=SPLIT_LEG_TOP, sort="fare", **shop, **head_bounds)
-                blocked = _rate_limited([head])
-                if blocked is None:
-                    tail = search(trips[1:], top=SPLIT_LEG_TOP, sort="fare", **shop, **tail_bounds)
+                # ponytail: with named clock bounds the legs cost two sequential sweeps instead
+                # of one. Upgrade: merge them once the provider takes per-query clock filters.
+                head = legs_search(trips[:1], top=SPLIT_LEG_TOP, sort="fare", **shop, **head_bounds)
+                blocked = _block([head])
+                if blocked is None or trips[1] in searched:
+                    tail = legs_search(
+                        trips[1:], top=SPLIT_LEG_TOP, sort="fare", **shop, **tail_bounds
+                    )
                     report = replace(head, queries=(*head.queries, *tail.queries), coverage=None)
                     extra += len(trips)
                 else:
@@ -581,8 +653,10 @@ def search_split_tickets(
                             query=trip,
                             error=SearchError(
                                 SearchErrorCode.BLOCKED,
-                                NOT_SENT + "Remaining split searches stopped after a rate limit.",
-                                rate_limited=True,
+                                NOT_SENT
+                                + "Remaining split searches stopped after a "
+                                + ("rate limit." if blocked.rate_limited else "provider block."),
+                                rate_limited=blocked.rate_limited,
                                 retry_until=blocked.retry_until,
                             ),
                         )
@@ -596,8 +670,7 @@ def search_split_tickets(
             found, short = pair_hub_quotes(report, hub, minutes, baseline)
             itineraries.extend(found)
             rejected.update(short)
-            error = _rate_limited([report])
-            stopping = "rate_limited" if error else stopping
+            error = _block([report]) or error
 
     if query.price_cap is not None:
         # The cap is in the quote currency; a total in another currency or unknown cannot prove it.
@@ -617,7 +690,11 @@ def search_split_tickets(
         row["status"] == "error" and row["error"]["code"] == "no_results"  # type: ignore[index]
         for row in legs
     )
-    if stopping == "completed_scope" and leg_total > ok + empty:
+    if error is not None:
+        stopping = _stop_reason(error)
+    elif stopping == "completed_scope" and (
+        leg_total > ok + empty or any("page_errors" in row for row in legs)
+    ):
         stopping = "partial_results"
     coverage = SearchCoverage(
         scope={

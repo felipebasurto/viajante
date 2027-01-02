@@ -435,6 +435,18 @@ class InvalidParameterTests(_StateDir):
                 self.assertNotIn("input_value", text)
                 self.assertNotIn("errors.pydantic.dev", text)
 
+    def test_an_unknown_origin_is_not_blamed_on_currency(self) -> None:
+        for tool, args, field in (
+            ("search_dates", {"route": "XXX-LHR", "start": FUTURE, "end": FUTURE_END}, "route"),
+            ("search_flex", {"route": "XXX-LHR", "around": FUTURE, "flex": 1}, "route"),
+            ("search_explore", {"origin": "XXX", "start": FUTURE}, "origin"),
+            ("search_explore", {"origin": "London", "start": FUTURE}, "origin"),
+        ):
+            with self.subTest(tool=tool, args=args):
+                body = self.call(tool, **args)
+                self.assertEqual(body["field"], field)
+                self.assertIn("origin IATA code", body["message"])
+
     def test_a_handler_argument_check_gets_the_same_prefix_as_a_schema_error(self) -> None:
         async def calls(session):
             return await session.call_tool(

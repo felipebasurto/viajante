@@ -3,11 +3,13 @@ from __future__ import annotations
 import _isolate  # noqa: F401
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -15,6 +17,7 @@ from unittest.mock import patch
 
 import viajante
 from viajante.cli import main
+from viajante.cli_main import FLIGHTS_EXAMPLES, TRIP_EXAMPLES
 from viajante.cli_report import (
     _format_clock,
     _join_cancellation_rows,
@@ -665,6 +668,48 @@ class CliTests(unittest.TestCase):
                 1,
             )
             search.assert_not_called()
+
+
+class LibraryInputErrorTests(unittest.TestCase):
+    def _error(self, *argv: str) -> str:
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            self.assertEqual(main(list(argv)), 1)
+        return err.getvalue()
+
+    def test_input_only_the_library_rejects_is_reported(self) -> None:
+        day = FUTURE_DATE.isoformat()
+        window = ["--from", day, "--to", day]
+        self.assertIn(
+            "error: nearby cannot be combined with a metro code",
+            self._error("explore", "NYC", "--from", day, "--nearby"),
+        )
+        self.assertIn("at most 9 adults", self._error("hidden-city", ROUTE, "--adults", "10"))
+        with patch.dict("os.environ", {"VIAJANTE_SWEEP_MODE": "bogus"}):
+            for argv in (
+                ["dates", "JFK-LHR", *window],
+                ["flex", "JFK-LHR", "--around", day, "--flex", "1"],
+            ):
+                with self.subTest(argv=argv):
+                    self.assertIn("error: VIAJANTE_SWEEP_MODE", self._error(*argv))
+
+    def test_help_examples_reach_the_search(self) -> None:
+        for examples, target in (
+            (FLIGHTS_EXAMPLES, "viajante.cli.search_flights"),
+            (TRIP_EXAMPLES, "viajante.cli.search_trip"),
+        ):
+            for line in examples.splitlines()[1:]:
+                with self.subTest(line=line), patch(target, side_effect=ValueError("reached")):
+                    self.assertIn("error: reached", self._error(*shlex.split(line)[1:]))
+
+    def test_unknown_calendar_origin_is_not_a_currency_error(self) -> None:
+        day = FUTURE_DATE.isoformat()
+        for argv in (
+            ["dates", "XXX-LHR", "--from", day, "--to", day],
+            ["flex", "XXX-LHR", "--around", day, "--flex", "1"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertIn("unknown origin IATA code: 'XXX'", self._error(*argv))
 
 
 class ReportRenderingTests(unittest.TestCase):
@@ -1718,22 +1763,24 @@ class HotelCliTests(unittest.TestCase):
         self.assertEqual(search.call_args.kwargs["source"], "google")
 
     def test_google_source_rejects_compare_cancellation(self) -> None:
-        with patch("viajante.cli.search_hotels") as search:
-            code = main(
-                [
-                    "hotels",
-                    "Prague",
-                    "2026-12-04",
-                    "2026-12-07",
-                    "--currency",
-                    "CZK",
-                    "--source",
-                    "google",
-                    "--compare-cancellation",
-                ]
-            )
-        self.assertEqual(code, 1)
-        search.assert_not_called()
+        # Skiplagged applies no cancellation filter, so both searches would be the same one.
+        for source in ("google", "skiplagged"):
+            with self.subTest(source=source), patch("viajante.cli.search_hotels") as search:
+                code = main(
+                    [
+                        "hotels",
+                        "Prague",
+                        "2026-12-04",
+                        "2026-12-07",
+                        "--currency",
+                        "USD",
+                        "--source",
+                        source,
+                        "--compare-cancellation",
+                    ]
+                )
+            self.assertEqual(code, 1)
+            search.assert_not_called()
 
     def test_google_source_rejects_min_rating_above_five(self) -> None:
         with patch("viajante.cli.search_hotels") as search:
@@ -2516,6 +2563,33 @@ class IncompleteEvidencePrintTests(unittest.TestCase):
         flexed = buffer.getvalue()
         self.assertIn("scope_bound: public_page_outbound_limit 8", flexed)
         self.assertIn("cards_unparsed: 2 cards skipped (seen 4, parsed 2)", flexed)
+
+    def test_round_trip_flex_prints_the_return_leg(self) -> None:
+        back = FUTURE_DATE + timedelta(days=7)
+        legs = (
+            RawJourneyLeg("08:00", "20:00", "7 hr", "Nonstop"),
+            RawJourneyLeg("11:15", "14:30", "8 hr", "Nonstop"),
+        )
+        flex = FlexSearchReport(
+            searched_at=SEARCHED_AT,
+            origin="JFK",
+            destination="LHR",
+            around=FUTURE_DATE,
+            flex_days=1,
+            start_date=FUTURE_DATE,
+            end_date=FUTURE_DATE,
+            days=(DatePriceRow(departure_date=FUTURE_DATE, return_date=back, price=129.0),),
+            chosen_date=FUTURE_DATE,
+            return_date=back,
+            offers=(replace(_offer(), legs=legs),),
+            currency="USD",
+            trip="rt",
+            nights=7,
+        )
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _print_flex_report(flex)
+        self.assertRegex(buffer.getvalue(), r"return  8 hr .*11:15 -> 14:30")
 
 
 class ModuleEntryTests(unittest.TestCase):

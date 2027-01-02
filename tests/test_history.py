@@ -762,6 +762,21 @@ class WatchTests(_State):
         self.assertEqual(result["errors"][0]["code"], "no_results")
         self.assertEqual(history.read_observations(), [])
 
+    def test_a_partly_loaded_search_reports_the_page_failure(self) -> None:
+        gaps = (
+            SearchError(SearchErrorCode.NO_RESULTS, "empty return page"),
+            SearchError(SearchErrorCode.CARDS_UNPARSED, "1 of 2 itinerary cards parsed."),
+        )
+        report = _flight_report(500.0)
+        report = replace(
+            report, queries=(replace(report.queries[0], page_errors=gaps),), coverage=None
+        )
+        stub = history.recorded_flights(lambda *args, **kw: report)
+        with patch("viajante.mcp_handlers.search_flights", stub):
+            result = watch.watch_price_tool("nyc-lon", kind="flight", params=self.params())
+        self.assertEqual(result["recorded"], 1)
+        self.assertEqual([error["code"] for error in result["errors"]], ["cards_unparsed"])
+
     def test_recording_failure_is_reported_not_called_no_offer(self) -> None:
         err = io.StringIO()
         with (
@@ -822,6 +837,29 @@ class WatchValidationTests(_State):
         with self.assertRaises(ValueError):
             watch.save_watch("hotel", "hotel", {"location": "Lisbon"})
         self.assertFalse((self.state / watch.WATCHES_FILE).exists())
+
+    def test_params_of_the_wrong_type_are_rejected_and_not_saved(self) -> None:
+        stay = {
+            "location": "Lisbon",
+            "check_in": DEPART.isoformat(),
+            "check_out": (DEPART + timedelta(days=3)).isoformat(),
+            "currency": "GBP",
+        }
+        for kind, params, name in (
+            ("flight", self.params(airlines=["BA", "AA"]), "airlines"),
+            ("flight", self.params(adults="2"), "adults"),
+            ("flight", self.params(top=2.5), "top"),
+            ("flight", self.params(nearby="false"), "nearby"),
+            ("flight", {"routes": f"JFK-LHR:{DEPART.isoformat()}"}, "routes"),
+            ("flight", {"routes": [7]}, "routes"),
+            ("hotel", {**stay, "free_cancellation": None}, "free_cancellation"),
+            ("hotel", {**stay, "min_rating": "4"}, "min_rating"),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, f"params.{name} "):
+                watch.save_watch("bad", kind, params)
+        self.assertEqual(watch.list_watches(), [])
+        watch.save_watch("ok", "flight", self.params(max_duration=12, nearby=True, via=None))
+        watch.save_watch("stay", "hotel", {**stay, "near": {"lat": 38.7, "lng": -9}})
 
     def test_a_valid_hotel_watch_saves_and_sends_nothing(self) -> None:
         stay = {
@@ -1246,6 +1284,16 @@ class CliTests(_State):
         code, text = self.run_cli("history")
         self.assertIn("No recorded observation", text)
 
+    def test_clear_with_a_filter_deletes_nothing(self) -> None:
+        self.enable()
+        self.record_flights(_flight_report(500.0))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.run_cli("history", "--route", "BOS-CDG", "--clear")
+        self.assertEqual(code, 1)
+        self.assertIn("--route", err.getvalue())
+        self.assertEqual(len(history.read_observations()), 1)
+
     def test_history_prints_three_decimal_prices_and_changes(self) -> None:
         self.enable()
         self.record_flights(_flight_report(100.001, currency="BHD"))
@@ -1296,6 +1344,23 @@ class CliTests(_State):
         self.assertIn("a  flight", text)
         _, text = self.run_cli("watch", "a", "--remove")
         self.assertIn("Removed a", text)
+
+    def test_watch_refuses_options_it_would_ignore(self) -> None:
+        params = {"routes": [f"JFK-LHR:{DEPART.isoformat()}"]}
+        watch.save_watch("a", "flight", params)
+        save = ("--kind", "flight", "--params", json.dumps(params))
+        for argv in (
+            save,
+            ("--remove",),
+            ("a", "--list", "--remove"),
+            ("a", "--remove", *save),
+            ("a", *save, "--params-file", "other.json"),
+        ):
+            err = io.StringIO()
+            with self.subTest(argv=argv), contextlib.redirect_stderr(err):
+                self.assertEqual(self.run_cli("watch", *argv), (1, ""))
+                self.assertIn("error:", err.getvalue())
+        self.assertEqual([row["name"] for row in watch.list_watches()], ["a"])
 
 
 if __name__ == "__main__":

@@ -471,6 +471,8 @@ class FlightOffer:
     evidence: Optional[OfferEvidence] = None
     completeness: Optional[EvidenceCompleteness] = None
     stay_minutes: Optional[int] = None
+    # The card's carrier codes, codeshares included. Not serialized.
+    airline_codes: Optional[Tuple[str, ...]] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_positive_amount(self.price, role="price")

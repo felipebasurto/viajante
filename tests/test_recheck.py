@@ -737,6 +737,36 @@ class ReplayedFilterTests(unittest.TestCase):
         fine, _ = self._check(500.0, airlines="BA")
         self.assertEqual(fine["filter_violations"], [])
 
+    def test_airline_checks_read_the_codes_and_alliance_rule_the_search_used(self) -> None:
+        source = PublicGoogleFlightsHttpSource(currency="USD", client=object())
+        card = replace(_card(OUTBOUND, 500), airline_codes=("BA", "AA"))
+        with (
+            patch("viajante.flights.GoogleFlightsHttpSource", return_value=source),
+            patch.object(source, "_read_page", return_value=(card,)),
+        ):
+            result = recheck_offer(_previous(OUTBOUND, query=self._query(airlines=["AA"])))
+        self.assertEqual(result["outcome"], "same_price")
+        self.assertEqual(result["filter_violations"], [])
+        self.assertNotIn("airline_codes", result["current"]["offer"])
+        union, _ = self._check(500.0, airlines=["VS"], alliances=["oneworld"])
+        self.assertEqual(union["filter_violations"], [])
+
+    def test_unknown_carriers_are_not_violations(self) -> None:
+        segment = replace(OUTBOUND, carrier=None)
+        stub = _Stub(_report(replace(_offer(500.0, (segment,)), airline=None)))
+        query = self._query(airlines=["VS"], exclude_airlines=["AA"])
+        result = recheck_offer(_previous(OUTBOUND, query=query), search=stub)
+        self.assertEqual(result["filter_violations"], [])
+
+    def test_page_only_filters_are_replayed(self) -> None:
+        sent = {"hide_separate_tickets": True, "max_price": 900}
+        result, stub = self._check(500.0, google_filters=sent)
+        self.assertIs(stub.calls[0][1]["hide_separate_tickets"], True)
+        self.assertIn("hide_separate_tickets", result["filters_replayed"])
+        self.assertEqual(result["query"]["google_filters"], {"hide_separate_tickets": True})
+        with self.assertRaisesRegex(ValueError, "google_filters"):
+            self._check(500.0, google_filters={"less_emissions": "yes"})
+
     def test_the_search_carries_cabin_stops_bags_and_alliances(self) -> None:
         _, stub = self._check(
             500.0, cabin="business", max_stops=0, bags=1, carry_on=1, alliances="oneworld"
@@ -1517,6 +1547,10 @@ class CliTests(unittest.TestCase):
         self.assertIn("previous 500 USD", out)
         self.assertIn("current  540 USD", out)
         self.assertEqual(payload["outcome"], "price_changed")
+
+    def test_large_amounts_print_in_full(self) -> None:
+        _, out, _, _ = self._run(_report(_offer(8765432.5, (OUTBOUND,))))
+        self.assertIn("current  8765432.5 USD", out)
 
     def test_blocked_check_exits_2(self) -> None:
         code, out, _, payload = self._run(_failed(SearchErrorCode.BLOCKED, rate_limited=True))

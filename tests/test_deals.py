@@ -20,6 +20,7 @@ from viajante.airports import route_distance_km
 from viajante.cli import main
 from viajante.control import SearchControl, active
 from viajante.deals import SEEN_FILE, default_start, search_deals
+from viajante.deals_cli import _print_deal
 from viajante.evidence import find_offer, verify_answer
 from viajante.feeds import FeedError
 from viajante.flights import search_flights
@@ -205,6 +206,30 @@ class DealTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["sources"][0]["status"], "error")
         self.assertEqual((result["status"], result["completeness"]), ("ok", "partial"))
 
+    def test_a_partial_explore_page_counts_when_its_fare_decides(self) -> None:
+        self.explored = {"LHR": 200.0}
+        gap = QueryFailure(
+            FlightQuery("JFK", "LHR", START),
+            SearchError(SearchErrorCode.CARDS_UNPARSED, "1 of 2 itinerary cards parsed."),
+        )
+
+        def explore(*args, **kwargs) -> ExploreReport:
+            return replace(self._explore(*args, **kwargs), page_errors=(gap,))
+
+        with patch("viajante.deals.search_explore", explore):
+            kept = self.run_deals(verify=False)
+            capped = self.run_deals(max_price=100)
+            checked = self.run_deals()
+        keys = ("status", "completeness", "empty_reason", "error_code")
+        self.assertEqual(
+            tuple(kept[key] for key in keys), ("ok", "partial", None, "cards_unparsed")
+        )
+        self.assertEqual(
+            tuple(capped[key] for key in keys),
+            ("failed", "partial", "not_loaded", "cards_unparsed"),
+        )
+        self.assertEqual(tuple(checked[key] for key in keys), ("ok", "complete", None, None))
+
     def test_a_block_sends_no_check(self) -> None:
         self.explore_error = BLOCKED
         result = self.run_deals(origins=["JFK", "BOS"], currency="USD")
@@ -380,6 +405,19 @@ class DealTests(unittest.TestCase):
         code, out, err = cli("--quiet-when-empty")
         self.assertEqual((code, out), (0, ""))
         self.assertTrue(err.startswith("ok: "))
+
+    def test_cli_prints_large_fares_in_full(self) -> None:
+        deal = {
+            **self.run_deals()["new_deals"][0],
+            "price": 8765432.0,
+            "currency": "IDR",
+            "price_per_km": 12345.6789,
+        }
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _print_deal(deal)
+        self.assertIn("8765432 IDR", out.getvalue())
+        self.assertIn("12345.6789/km", out.getvalue())
 
     def test_cli_names_a_source_that_failed_while_the_rest_answered(self) -> None:
         def cli() -> tuple[int, str, str]:

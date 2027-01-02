@@ -116,6 +116,18 @@ def run_history(args: argparse.Namespace) -> int:
     from viajante.history import clear_history, price_history, short_reason
 
     if args.clear:
+        named = [
+            "--" + name.replace("_", "-")
+            for name in ("kind", "route", "date", "location", "query_key", "currency", "save")
+            if getattr(args, name) is not None
+        ]
+        if named:
+            print(
+                f"error: --clear deletes the whole log and cannot be combined with "
+                f"{', '.join(named)}",
+                file=sys.stderr,
+            )
+            return 1
         try:
             valid, unreadable = clear_history()
         except OSError as exc:
@@ -173,6 +185,17 @@ def run_watch(args: argparse.Namespace) -> int:
     from viajante.watch import list_watches, remove_watch, watch_price_tool
 
     try:
+        if (args.list or args.name is None or args.remove) and any(
+            value is not None for value in (args.kind, args.params, args.params_file)
+        ):
+            raise ValueError(
+                "--kind, --params and --params-file save a watch: "
+                "give its name, without --list or --remove"
+            )
+        if args.remove and (args.list or args.name is None):
+            raise ValueError("--remove needs a watch name and cannot be combined with --list")
+        if args.params is not None and args.params_file is not None:
+            raise ValueError("use either --params or --params-file, not both")
         if args.list or args.name is None:
             rows = list_watches()
             for row in rows:

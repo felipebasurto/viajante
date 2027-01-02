@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+import collections.abc
 import functools
 import hashlib
 import threading
 import time
 from contextvars import ContextVar
 from datetime import date
-from typing import Any, Mapping, Optional, Sequence
+from typing import (
+    Any,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 from viajante.adaptive import budget_candidates
 from viajante.airports import lookup_airports, metro_members, parse_exclude_regions
@@ -90,6 +101,7 @@ from viajante.matrix import search_matrix
 from viajante.mcp_errors import SEARCH_IN_PROGRESS_MESSAGE, SearchInProgress
 from viajante.meetup import find_meetup
 from viajante.models import FlightCabin, HotelQuery, Trip
+from viajante.models_common import _normalize_iata
 from viajante.points import (
     award_offer_from_mapping,
     compare_award,
@@ -167,6 +179,15 @@ def _flight_trips(plan: FlightPlan, *, nearby: bool = False) -> tuple[Trip, ...]
     return trips
 
 
+def _origin_quote(
+    currency: Optional[str], origin: str, baggage_buffer: Optional[int]
+) -> tuple[str, int]:
+    # An unknown airport is a route error, not a missing currency.
+    members = metro_members(origin)
+    known = members[0] if members else _normalize_iata(origin, role="origin")
+    return resolve_quote_and_buffer(currency, known, baggage_buffer)
+
+
 def _reject_past(dates: Sequence[date], *, label: str = "departure") -> None:
     today = date.today()
     for value in dates:
@@ -174,9 +195,32 @@ def _reject_past(dates: Sequence[date], *, label: str = "departure") -> None:
             raise ValueError(f"{label} date is in the past: {value.isoformat()}")
 
 
+def _fits(value: object, hint: Any) -> bool:
+    """Whether a JSON value has the type a handler annotation names."""
+    origin, args = get_origin(hint), get_args(hint)
+    if origin is Union:
+        return any(_fits(value, arg) for arg in args)
+    if origin is Literal:
+        return isinstance(value, str)  # The handler names the accepted choices.
+    if origin is collections.abc.Sequence:
+        return isinstance(value, (list, tuple)) and all(_fits(item, args[0]) for item in value)
+    if origin is collections.abc.Mapping:
+        return isinstance(value, Mapping) and all(_fits(item, args[1]) for item in value.values())
+    if hint is float:
+        return type(value) in (int, float)
+    if hint in (bool, int):
+        return type(value) is hint
+    return isinstance(value, hint)
+
+
 def check_search_params(tool, params: Mapping[str, object]) -> None:
     """Prepare a saved search without running it or accessing the replay cache."""
     validate_deadline_seconds(params.get("deadline_seconds"))
+    # Saved params skip the MCP SDK's argument model, so their types are checked here.
+    hints = get_type_hints(tool)
+    for name, value in params.items():
+        if name in hints and not _fits(value, hints[name]):
+            raise ValueError(f"params.{name} has the wrong type: {value!r}")
     tool.prepare(**params)
 
 
@@ -668,7 +712,7 @@ def search_dates_tool(
     end_date = date.fromisoformat(end)
     validate_date_window(start_date, end_date)
     kind, stay = resolve_date_trip(trip, nights)
-    currency, baggage_buffer = resolve_quote_and_buffer(currency, origin, baggage_buffer)
+    currency, baggage_buffer = _origin_quote(currency, origin, baggage_buffer)
     with _search_guard:
         report = search_dates(
             origin,
@@ -751,7 +795,7 @@ def search_flex_tool(
     around_date = date.fromisoformat(around)
     flex_window(around_date, flex)
     kind, stay = resolve_date_trip(trip, nights)
-    currency, baggage_buffer = resolve_quote_and_buffer(currency, origin, baggage_buffer)
+    currency, baggage_buffer = _origin_quote(currency, origin, baggage_buffer)
     with _search_guard:
         report = search_flex(
             origin,
@@ -896,10 +940,7 @@ def search_explore_tool(
             raise ValueError("start or month is required")
         start_date = date.fromisoformat(start)
     validate_explore_window(start_date, days)
-    members = metro_members(origin)
-    currency, baggage_buffer = resolve_quote_and_buffer(
-        currency, members[0] if members else origin, baggage_buffer
-    )
+    currency, baggage_buffer = _origin_quote(currency, origin, baggage_buffer)
     with _search_guard:
         report = search_explore(
             origin,

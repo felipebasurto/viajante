@@ -335,6 +335,8 @@ def search_explore(
                 batch = [exc] * len(shops)
         priced: list[ExploreDestination] = []
         pricing_errors: list[QueryFailure] = []
+        page_errors: list[QueryFailure] = []
+        card_error = getattr(client, "card_parse_error", None)
         succeeded = empty = 0
         shop_cards = 0
         window_misses = 0
@@ -350,6 +352,9 @@ def search_explore(
             )
             if not isinstance(cards, BaseException):
                 shop_cards += len(cards)
+                unparsed = card_error(shop) if callable(card_error) else None
+                if unparsed is not None:
+                    page_errors.append(QueryFailure(query=shop, error=unparsed))
             window_miss = False
             if isinstance(cards, BaseException):
                 failure = classify_failure(cards)
@@ -404,6 +409,7 @@ def search_explore(
             fetch_ms=max(0, int((time.perf_counter() - started) * 1000)),
             error=error,
             pricing_errors=tuple(pricing_errors),
+            page_errors=tuple(page_errors),
             coverage=SearchCoverage(
                 scope={
                     "kind": "explore_shortlist",
@@ -525,6 +531,7 @@ def _merge_metro_reports(
         fetch_ms=sum(report.fetch_ms or 0 for report in reports),
         error=error,
         pricing_errors=pricing_errors,
+        page_errors=tuple(row for report in reports for row in report.page_errors),
         coverage=SearchCoverage(
             scope={
                 "kind": "explore_shortlist",

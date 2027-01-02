@@ -126,6 +126,12 @@ def _airline_filter_hit(raw: Any, token: str) -> bool:
     return any(re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", name) for alias in names)
 
 
+def local_airlines(trip: Any) -> Optional[Sequence[str]]:
+    """The allow list to check locally. With alliances on the request the provider applied
+    a unioned include; a card may qualify through an alliance member we cannot verify."""
+    return trip.airlines if not trip.alliances else None
+
+
 def _passes_airline_filters(
     raw: Any,
     *,

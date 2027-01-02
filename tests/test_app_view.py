@@ -188,6 +188,16 @@ window.message({source: window.parent, data: {jsonrpc: "2.0",
 assert.ok(queries.all().some(n => n.href === media.sel_1.link));
 assert.ok(queries.all().some(n => n.src && n.src.startsWith(media.sel_1.photos[0])));
 assert.equal(hotel.link, undefined);
+const fail = text => {
+  window.message({source: window.parent, data: {jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {isError: true, content: [{type: "text", text}]}}});
+  return queries.children[queries.children.length - 1].textContent;
+};
+assert.equal(fail('Error executing tool search_flights: ' +
+  JSON.stringify({error: {code: "invalid_parameter", field: null, message: "Bad route"}})),
+  "Bad route");
+assert.equal(fail("Host gave up"), "Host gave up");
 """
         script = self.html.split("<script>", 1)[1].split("</script>", 1)[0]
         subprocess.run(["node"], input=harness + script + probe, text=True, check=True)

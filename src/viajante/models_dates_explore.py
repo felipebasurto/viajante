@@ -474,6 +474,8 @@ class ExploreReport:
     nearby_label: Optional[str] = None
     coverage: Optional[SearchCoverage] = None
     pricing_errors: Tuple[QueryFailure, ...] = field(default=(), kw_only=True)
+    # Shops that loaded only in part. Kept here because filters and the metro merge drop rows.
+    page_errors: Tuple[QueryFailure, ...] = field(default=(), kw_only=True)
     empty_reason: Optional[EmptyReason] = field(default=None, kw_only=True)
     warnings: Tuple[str, ...] = field(default=(), kw_only=True)
     schema_version: int = field(init=False, default=2)
@@ -536,6 +538,11 @@ class ExploreReport:
             payload["error"] = self.error.to_dict()
         if self.pricing_errors:
             payload["pricing_errors"] = [row.to_dict() for row in self.pricing_errors]
+        if self.page_errors:
+            payload["page_errors"] = [
+                {**row.error.to_dict(), "query": dict(row.query.to_dict())}
+                for row in self.page_errors
+            ]
         _put_present(payload, "empty_reason", self.empty_reason)
         _put_truthy(payload, "nearby_label", self.nearby_label)
         if self.warnings:

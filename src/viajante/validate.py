@@ -8,6 +8,7 @@ from typing import Mapping, Optional, Sequence
 
 from viajante.flight_filters import _overnight_from_owned_clocks, parse_named_clock
 from viajante.models import ConstraintCheck, ItineraryValidationReport, normalize_currency
+from viajante.models_common import format_amount
 from viajante.models_common import require_mapping as _mapping
 from viajante.parsers import clock_minutes as _clock_minutes
 from viajante.parsers import parse_stops_count
@@ -98,6 +99,13 @@ def _status(
     detail: str,
 ) -> ConstraintCheck:
     return ConstraintCheck(constraint=constraint, status=status, detail=detail)  # type: ignore[arg-type]
+
+
+def _settled(constraint: str, unproven: Optional[str], passed: str) -> ConstraintCheck:
+    """Every check scans on past a gap: a proven failure outranks unknown evidence."""
+    if unproven:
+        return _status(constraint, "unknown", unproven)
+    return _status(constraint, "pass", passed)
 
 
 def _query_without_url(query: Mapping[str, object]) -> dict[str, object]:
@@ -288,6 +296,7 @@ def _currency_and_totals(
     currencies: list[str] = []
     prices: list[float] = []
     ranked: list[float] = []
+    unproven: Optional[str] = None
     for _query, offer in selected:
         evidence_value = offer.get("evidence")
         evidence_currency = None
@@ -314,12 +323,8 @@ def _currency_and_totals(
             )
         value = explicit_currency or evidence_currency or named
         if not isinstance(value, str):
-            return (
-                None,
-                None,
-                None,
-                _status("currency", "unknown", "an offer currency is missing"),
-            )
+            unproven = unproven or "an offer currency is missing"
+            continue
         currencies.append(normalize_currency(value))
         price = offer.get("price")
         if (
@@ -328,12 +333,8 @@ def _currency_and_totals(
             or not math.isfinite(price)
             or price <= 0
         ):
-            return (
-                None,
-                None,
-                None,
-                _status("currency", "unknown", "an owned positive fare is missing"),
-            )
+            unproven = unproven or "an owned positive fare is missing"
+            continue
         prices.append(float(price))
         buffer = offer.get("baggage_buffer", 0)
         if (
@@ -352,6 +353,8 @@ def _currency_and_totals(
             None,
             _status("currency", "fail", "selected offers use different currencies"),
         )
+    if unproven:
+        return None, None, None, _status("currency", "unknown", unproven)
     if not selected:
         return named, None, None, _status("currency", "unknown", "no owned offers selected")
     owned = next(iter(unique))
@@ -382,7 +385,7 @@ def _segment_metrics(
     return journey_count, len(all_segments), tuple(all_segments)
 
 
-def _lead_clock_check(
+def _journey_clock_check(
     constraint: str,
     selected: Sequence[tuple[Mapping[str, object], Mapping[str, object]]],
     *,
@@ -390,28 +393,30 @@ def _lead_clock_check(
     field: str,
     before: bool,
 ) -> ConstraintCheck:
-    # Same clocks the search keeps: the lead journey's departure and arrival.
-    if not selected or any(not _complete_journeys(query, offer) for query, offer in selected):
-        return _status(constraint, "unknown", "individual segment clocks are missing")
-    for _query, offer in selected:
-        journeys = _journey_legs(offer) or ()
-        raw = journeys[0].get("segments") if journeys else None
-        if raw is None:
-            return _status(constraint, "unknown", "individual segment clocks are missing")
-        rows = tuple(
-            _mapping(item, role="offer.legs[].segments[]")
-            for item in _items(raw, role="offer.legs[].segments")
-        )
-        if not rows:
-            return _status(constraint, "unknown", "individual segment clocks are missing")
-        target = rows[0] if field == "departure" else rows[-1]
-        value = target.get(field)
-        minutes = _clock_minutes(value if isinstance(value, str) else None)
-        if minutes is None:
-            return _status(constraint, "unknown", f"a segment {field} clock is missing")
-        if (before and minutes > bound) or (not before and minutes < bound):
-            return _status(constraint, "fail", f"segment {field} {value} violates the bound")
-    return _status(constraint, "pass", "all owned segment clocks satisfy the bound")
+    # Same clocks the search keeps: each journey's first departure and last arrival.
+    if not selected:
+        return _nothing_selected(constraint)
+    unproven: Optional[str] = None
+    for query, offer in selected:
+        if not _complete_journeys(query, offer):
+            unproven = unproven or "individual segment clocks are missing"
+        for journey in _journey_legs(offer) or ():
+            raw = journey.get("segments")
+            rows = tuple(
+                _mapping(item, role="offer.legs[].segments[]")
+                for item in _items(raw if raw is not None else (), role="offer.legs[].segments")
+            )
+            if not rows:
+                unproven = unproven or "individual segment clocks are missing"
+                continue
+            target = rows[0] if field == "departure" else rows[-1]
+            value = target.get(field)
+            minutes = _clock_minutes(value if isinstance(value, str) else None)
+            if minutes is None:
+                unproven = unproven or f"a segment {field} clock is missing"
+            elif (before and minutes > bound) or (not before and minutes < bound):
+                return _status(constraint, "fail", f"segment {field} {value} violates the bound")
+    return _settled(constraint, unproven, "all owned segment clocks satisfy the bound")
 
 
 def _segment_airport_check(
@@ -419,18 +424,19 @@ def _segment_airport_check(
 ) -> ConstraintCheck:
     if not segments:
         return _status("no_airport_changes", "unknown", "segment airports are missing")
+    unproven: Optional[str] = None
     for left, right in zip(segments, segments[1:], strict=False):
         destination = left.get("destination")
         origin = right.get("origin")
         if not isinstance(destination, str) or not isinstance(origin, str):
-            return _status("no_airport_changes", "unknown", "a segment airport is missing")
-        if destination != origin:
+            unproven = "a segment airport is missing"
+        elif destination != origin:
             return _status(
                 "no_airport_changes",
                 "fail",
                 f"connection changes airport from {destination} to {origin}",
             )
-    return _status("no_airport_changes", "pass", "owned segment airports connect")
+    return _settled("no_airport_changes", unproven, "owned segment airports connect")
 
 
 def _operator_check(
@@ -442,26 +448,21 @@ def _operator_check(
             "unknown",
             "individual segment operators are missing",
         )
-    operators: list[str] = []
+    operators: list[Optional[str]] = []
     for segment in segments:
         airline = segment.get("airline")
-        if not isinstance(airline, str) or not airline.strip():
-            return _status(
-                "no_consecutive_same_operator",
-                "unknown",
-                "a segment operator is missing",
-            )
-        operators.append(airline.strip().casefold())
+        known = airline.strip().casefold() if isinstance(airline, str) else ""
+        operators.append(known or None)
     for left, right in zip(operators, operators[1:], strict=False):
-        if left == right:
+        if left and left == right:
             return _status(
                 "no_consecutive_same_operator",
                 "fail",
                 "adjacent segments use the same operator",
             )
-    return _status(
+    return _settled(
         "no_consecutive_same_operator",
-        "pass",
+        "a segment operator is missing" if None in operators else None,
         "adjacent owned segment operators differ",
     )
 
@@ -544,9 +545,7 @@ def _overnight_check(
                     unproven = unproven or "a connection night is not provable"
                 if overnight:
                     return _status("no_overnight", "fail", "an owned connection crosses a night")
-    if unproven:
-        return _status("no_overnight", "unknown", unproven)
-    return _status("no_overnight", "pass", "owned connections do not cross a night")
+    return _settled("no_overnight", unproven, "owned connections do not cross a night")
 
 
 def _layover_check(
@@ -558,25 +557,21 @@ def _layover_check(
 ) -> ConstraintCheck:
     if not selected:
         return _nothing_selected(constraint)
-    values: list[float] = []
+    unproven: Optional[str] = None
     for query, offer in selected:
         if not _complete_journeys(query, offer):
-            return _status(constraint, "unknown", "journey evidence is incomplete")
-        journeys = _journey_legs(offer)
-        if journeys is None:
-            return _status(constraint, "unknown", "journey evidence is incomplete")
+            unproven = unproven or "journey evidence is incomplete"
+        journeys = _journey_legs(offer) or ()
         for journey in journeys:
             stops = _journey_stops(offer, journey, len(journeys))
-            if stops is None:
-                return _status(constraint, "unknown", "a journey stop count is missing")
             layovers = journey.get("layovers")
-            if layovers is None:
-                if stops > 0:
-                    return _status(constraint, "unknown", "layover evidence is missing")
-                continue
-            rows = _items(layovers, role="offer.legs[].layovers")
-            if len(rows) < stops:
-                return _status(constraint, "unknown", "layover evidence is incomplete")
+            rows = _items(layovers, role="offer.legs[].layovers") if layovers is not None else ()
+            if stops is None:
+                unproven = unproven or "a journey stop count is missing"
+            elif layovers is None and stops > 0:
+                unproven = unproven or "layover evidence is missing"
+            elif len(rows) < stops:
+                unproven = unproven or "layover evidence is incomplete"
             for raw in rows:
                 row = _mapping(raw, role="offer.legs[].layovers[]")
                 hours = row.get("hours")
@@ -585,12 +580,12 @@ def _layover_check(
                     or not isinstance(hours, (int, float))
                     or not math.isfinite(hours)
                 ):
-                    return _status(constraint, "unknown", "layover hours are missing")
-                values.append(float(hours))
-    for value in values:
-        if (maximum and value > bound) or (not maximum and value < bound):
-            return _status(constraint, "fail", f"layover {value:g}h violates the bound")
-    return _status(constraint, "pass", "owned layovers satisfy the bound")
+                    unproven = unproven or "layover hours are missing"
+                elif (maximum and hours > bound) or (not maximum and hours < bound):
+                    return _status(
+                        constraint, "fail", f"layover {float(hours):g}h violates the bound"
+                    )
+    return _settled(constraint, unproven, "owned layovers satisfy the bound")
 
 
 def _baggage_check(
@@ -602,19 +597,17 @@ def _baggage_check(
 ) -> ConstraintCheck:
     if not selected:
         return _nothing_selected(constraint)
+    unproven: Optional[str] = None
     for _query, offer in selected:
         value = offer.get(field)
         if value is None:
-            return _status(
-                constraint,
-                "unknown",
-                f"{field} is missing; needs_bag_verify does not prove inclusion",
-            )
+            unproven = f"{field} is missing; needs_bag_verify does not prove inclusion"
+            continue
         if isinstance(value, bool) or not isinstance(value, int):
             raise ValueError(f"offer {field} must be an integer")
         if value < requested:
             return _status(constraint, "fail", f"owned {field} is below the request")
-    return _status(constraint, "pass", f"owned {field} satisfies the request")
+    return _settled(constraint, unproven, f"owned {field} satisfies the request")
 
 
 def _temporal_complete(selected, complete):
@@ -818,7 +811,8 @@ def validate_itinerary(
                 _status(
                     "fare_total",
                     "fail",
-                    f"claimed {claimed:g}; owned fares total {fare_total:g}",
+                    f"claimed {format_amount(claimed)}; "
+                    f"owned fares total {format_amount(fare_total)}",
                 )
             )
         else:
@@ -854,7 +848,7 @@ def validate_itinerary(
 
     if "depart_after" in scenario:
         checks.append(
-            _lead_clock_check(
+            _journey_clock_check(
                 "depart_after",
                 selected,
                 bound=_clock(scenario["depart_after"], role="depart_after"),
@@ -864,7 +858,7 @@ def validate_itinerary(
         )
     if "arrive_before" in scenario:
         checks.append(
-            _lead_clock_check(
+            _journey_clock_check(
                 "arrive_before",
                 selected,
                 bound=_clock(scenario["arrive_before"], role="arrive_before"),
@@ -881,19 +875,16 @@ def validate_itinerary(
 
     if "max_stops" in scenario:
         maximum = _integer(scenario["max_stops"], role="max_stops")
-        status = "pass"
-        detail = "owned stop counts satisfy the bound"
-        if not selected:
-            status, detail = "unknown", "no owned offers selected"
+        unproven = None if selected else "no owned offers selected"
         for _query, offer in selected:
             stops = offer.get("stops_count")
             if not isinstance(stops, int):
-                status, detail = "unknown", "an offer stop count is missing"
+                unproven = "an offer stop count is missing"
+            elif stops > maximum:
+                checks.append(_status("max_stops", "fail", f"{stops} stops exceed {maximum}"))
                 break
-            if stops > maximum:
-                status, detail = "fail", f"{stops} stops exceed {maximum}"
-                break
-        checks.append(_status("max_stops", status, detail))
+        else:
+            checks.append(_settled("max_stops", unproven, "owned stop counts satisfy the bound"))
     if "min_layover" in scenario:
         checks.append(
             _layover_check(
@@ -933,15 +924,12 @@ def validate_itinerary(
     if "require_reproducible" in scenario and _boolean(
         scenario["require_reproducible"], role="require_reproducible"
     ):
-        status = "pass"
-        detail = "every offer carries owned URL evidence"
-        if not selected:
-            status, detail = "unknown", "no owned offers selected"
+        unproven = None if selected else "no owned offers selected"
         for _query, offer in selected:
             evidence_value = offer.get("evidence")
             if evidence_value is None:
-                status, detail = "unknown", "offer provenance is missing"
-                break
+                unproven = unproven or "offer provenance is missing"
+                continue
             evidence = _mapping(evidence_value, role="offer.evidence")
             kind = evidence.get("url_kind")
             url_key = "offer_url" if kind == "booking" else "query_url"
@@ -950,11 +938,19 @@ def validate_itinerary(
             if kind in ("query", "booking") and owned:
                 continue
             if kind in ("query", "booking", "none"):
-                status, detail = "fail", "an offer has no owned query or booking URL"
+                checks.append(
+                    _status(
+                        "require_reproducible",
+                        "fail",
+                        "an offer has no owned query or booking URL",
+                    )
+                )
                 break
-            status, detail = "unknown", "URL evidence is missing"
-            break
-        checks.append(_status("require_reproducible", status, detail))
+            unproven = unproven or "URL evidence is missing"
+        else:
+            checks.append(
+                _settled("require_reproducible", unproven, "every offer carries owned URL evidence")
+            )
 
     if "chronological" in scenario and _boolean(scenario["chronological"], role="chronological"):
         checks.append(_chronological_check(segments, _temporal_complete(selected, complete)))

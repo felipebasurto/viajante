@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from typing import Optional
 
 from viajante.carriers import tfs_carrier_codes
@@ -116,7 +117,9 @@ def encode_tfs_selected_outbound(trip: RoundTrip, outbound: RawJourneyLeg) -> st
         if previous_date is not None and segment.departure_date < previous_date:
             raise ValueError("selected outbound segment dates go backwards")
         previous_destination = segment.destination
-        previous_date = segment.departure_date
+        # Both dates are local at the connection. An eastward date-line crossing can
+        # land a day early; without an arrival date allow for that.
+        previous_date = segment.arrival_date or segment.departure_date - timedelta(days=1)
         selected.append(_len_delim(4, _selected_flight_data(segment)))
     if previous_destination != trip.legs[0].destination:
         raise ValueError("selected outbound does not reach the requested destination")

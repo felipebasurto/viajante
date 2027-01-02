@@ -462,8 +462,11 @@ proven timing. Rows in other currencies and rows with an unknown total are cappe
 at 3 per group (`other_currency_row_cap`); `omitted_other_currency` counts the
 rest and the CLI says so.
 
-A recorded Google cooldown stops the extra searches and the command exits
-non-zero. `--save` adds the report under `split_tickets`. The MCP tool is
+The legs of all hubs are searched together in one batch, except with `--fetch detail`.
+A recorded Google cooldown, or a rate limit or other provider block on any search,
+stops the extra searches and the command exits non-zero. A leg whose page loaded only in part carries
+`page_errors` in `legs` and counts as a failed fetch below. The CLI prints failed
+and partly loaded legs. `--save` adds the report under `split_tickets`. The MCP tool is
 `search_split_tickets`; one-way routes use `via` / hubs, `trip="rt"` uses mixed
 one-ways. Over MCP it carries the result envelope: `ok` with any itinerary (`partial`
 if a fetch failed), the failure's status with `not_loaded` when none was found
@@ -726,7 +729,8 @@ the page's default one-adult economy state can be proven, so a non-default
 party or cabin is refused before networking. A metro origin (NYC, MIL, and the
 rest of the owned table) runs that catalog once per member airport, in order,
 and merges destinations: the cheapest fare is kept and `origin_airport` names
-the airport. A rate limit stops the airports that have not run. `--nearby`
+the airport. A rate limit stops the airports that have not run; the CLI names
+them and any airport catalog that failed. `--nearby`
 with a metro code is an error. `--top` above 30 is clamped to 30 and named in
 `warnings`. A catalog destination missing from the airport catalogue is skipped
 and named there too; with no other destination the result is `not_loaded`.
@@ -735,7 +739,9 @@ shopped over the public page as ordinary one-way searches on the start date
 only, even when `--month` names the rest of the month. An empty shop on
 that date is `not_loaded` with `shopped_date`. It is not `no_results` and not
 `provider_empty` for the month. A one-day shop that returns no cards stays
-`provider_empty`.
+`provider_empty`. A shop whose page loaded only in part is listed in the report's
+`page_errors`, each entry the error plus its `query`, even when a filter or the
+metro merge dropped that destination. The MCP envelope is then `partial`.
 `--exclude-regions` is explore-only and excludes
 destinations by owned IANA time-zone prefix. Unnamed sort is by price. A raw RPC status 13
 on the catalog stops the search and records the shared Google cooldown. Three catalog
@@ -771,7 +777,8 @@ skipped.
 one adult in economy. `new_deals` holds the fares from that search that meet
 every filter, with the Google Flights link and `observed_at`. `--no-verify`
 keeps Explore's own one-way fares and marks them `verified: false`; feed routes
-are always checked.
+are always checked. When an Explore fare that decides the outcome (kept unchecked,
+or over a price ceiling) came from a partly loaded page, the result is `partial`.
 
 **Dates.** Without `--start`, the search uses the first day of the second month
 ahead. It stays the same all month, so later runs compare like with like.
@@ -879,7 +886,7 @@ The `hotels` command and MCP default to Google Hotels. Without an explicit sourc
 `trip` and the Python library keep their Booking.com default. Google ratings
 use a 0–5 scale; Booking.com ratings use 0–10, so choose the threshold for your
 source. Google Hotels HTTP retries with the same 3 attempts and 8 s backoff as Booking. Booking waits up to 25 seconds for cards or a known empty state after navigation and overlays.
-A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop. Non-property titles such as `closed`
+A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop. Once one stay of a multi-stay search is blocked, the remaining stays are not sent. Non-property titles such as `closed`
 and cards tagged only as restaurants are dropped. Google returns a shortlist. A named point, a rating threshold, more than two adults,
 multiple rooms or `--top` above 18 adds a relevance page alongside the price page.
 The two pages can overlap. Use `--near LAT,LNG --sort distance` (MCP `near` and
@@ -889,7 +896,7 @@ The default order remains price. A distance cap excludes unknown coordinates.
 `--allow-non-refundable` removes the default free-cancellation requirement.
 On Booking.com, `--compare-cancellation` runs two sequential searches, with
 and without that requirement. It skips the price comparison if either search
-fails.
+fails. Other sources refuse the flag.
 
 Requested filters, applied filters, and property details are reported
 separately. If a free-cancellation filter was applied but the property card
@@ -1007,14 +1014,16 @@ is `failed` / `blocked` with `error_code` `incomplete_identity`. `observed_at` i
 ledger (caller-typed values stripped); `check_failed` and `incomplete_identity` are not.
 
 The query (the offer's evidence query, or `--query FILE`) is replayed: cabin,
-stops, bags, carry-on and airline or alliance filters ride the search request.
+stops, bags, carry-on and airline or alliance filters ride the search request,
+as do `less_emissions` and `hide_separate_tickets` from its `google_filters`.
 A `price_cap` in it is not sent; instead a matched fresh offer that breaks it is
 reported in `filter_violations` (`price_cap`, and for locally provable cases
 `max_stops`, `airlines`, `exclude_airlines`). `filters_replayed` lists what rode the
 request and `filters_checked` what was only checked locally (`price_cap` is never
 sent). `max_stops` and `exclude_airlines` breaches are defensive, because the search
-already applies them; an `airlines` allow list passes when any carrier on the offer
-is allowed, as in the search. Cabin, carry-on and alliance filters are proven by the
+already applies them; an `airlines` allow list passes when any carrier on the offer,
+codeshares included, is allowed, as in the search. With `alliances` also named, or
+with no carrier codes on the fresh offer, `airlines` reports no breach. Cabin, carry-on and alliance filters are proven by the
 fresh page's echo, not on the offer. With `--allow-loose-match`, a connecting leg without segments is still
 `incomplete_identity` (its stops cannot be compared); origin and destination are
 compared in every match. `incomplete_identity`, `check_failed` and input errors are
@@ -1054,6 +1063,7 @@ never recorded. A `recheck-offer` is a real search and is recorded too when the 
 Currencies are never converted. A recording failure never loses the search result; a `watch` run reports
 `recording_error` instead of claiming there was no offer. A log that exists but cannot be read stops an append
 or `--clear` and is reported as unreadable, never treated as empty.
+`--clear` deletes the whole log, so it refuses filters and `--save`.
 
 ```bash
 viajante history --route JFK-LHR --date 2027-03-01
@@ -1084,8 +1094,10 @@ viajante watch jfk-lhr --remove
 A watch run records its own observation even when the global opt-in is off. It
 bypasses the MCP replay cache for a fresh search each time, respecting the
 Google cooldown and the single search lock. A failed, empty or rate-limited run
-records nothing. A proxy is never stored in a watch. Saving builds the watch's
-queries first, so a bad route, date or filter is rejected and not persisted.
+records nothing. `errors` lists failed queries and failed pages of a partly loaded one. A proxy is never stored in a watch. Saving builds the watch's
+queries first, so a bad route, date or filter, or a value of the wrong type
+(`"airlines": ["BA"]`), is rejected and not persisted. The CLI refuses
+`--kind`, `--params`, `--params-file` and `--remove` without a watch name.
 Saving under an existing name replaces that watch. `--kind` is `flight` or
 `hotel`, the same words `history --kind` and the MCP tools use.
 
@@ -1500,7 +1512,8 @@ packaged journeys. `min_stay_hours` checks elapsed time in UTC over each of
 these intervals. A calendar day can span fewer or more than 24 hours.
 Fewer than two journeys is unknown. No stay is inferred after the final flight.
 `travel_start`/`travel_end` still bound query departure dates; `arrive_before`
-and `depart_after` still test the existing local-clock bounds. Chronology
+and `depart_after` test the local clocks of every journey, as the search does.
+One proven failure fails a check even when other evidence is unknown. Chronology
 alone does not prove connection protection, immigration requirements or
 sufficient time to change airports. Unknown never means compliant.
 

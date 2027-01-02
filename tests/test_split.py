@@ -162,6 +162,20 @@ class FakeSearch:
         return _report(results, self.currency)
 
 
+def _partly_parsed(table) -> FakeSearch:
+    class Search(FakeSearch):
+        def __call__(self, trips, **kwargs) -> SearchReport:
+            gap = SearchError(SearchErrorCode.CARDS_UNPARSED, "1 of 9 itinerary cards parsed.")
+            return _report(
+                replace(row, page_errors=(gap,))
+                if isinstance(row, QuerySuccess) and row.query.origin == "JFK"
+                else row
+                for row in super().__call__(trips, **kwargs).queries
+            )
+
+    return Search(table)
+
+
 def _packaged_via(hub: str, price: float = 900.0, currency: str = "USD") -> SearchReport:
     query = FlightQuery("JFK", "NRT", DAY)
     offer = _offer(
@@ -360,7 +374,7 @@ class HubSplitTests(unittest.TestCase):
             search=fake,
         )
         self.assertEqual(report.hubs, ("LAX", "SFO"))
-        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual([len(call) for call in fake.calls], [4])
         self.assertEqual(report.extra_searches, 4)
         self.assertEqual(report.max_extra_searches, 4)
         self.assertEqual(
@@ -407,16 +421,48 @@ class HubSplitTests(unittest.TestCase):
 
     def test_a_rate_limited_hub_stops_the_remaining_hubs(self) -> None:
         limited = _rate_limited_failure(FlightQuery("JFK", "LAX", DAY))
-        fake = FakeSearch({("JFK", "LAX", DAY): limited})
+        table = {("JFK", "LAX", DAY): limited}
+        for hub in ("SFO", "ORD"):
+            table[("JFK", hub, DAY)] = table[(hub, "NRT", DAY)] = limited
+        for fetch in ("sweep", "detail"):
+            fake = FakeSearch(table)
+            report = search_split_tickets(
+                FlightQuery("JFK", "NRT", DAY),
+                packaged=_packaged_via("LAX"),
+                via=["LAX", "SFO", "ORD"],
+                fetch=fetch,
+                search=fake,
+            )
+            self.assertEqual(len(fake.calls), 1)
+            self.assertEqual([row["hub"] for row in report.skipped_hubs], ["SFO", "ORD"])
+            self.assertTrue(report.error and report.error.rate_limited)
+
+    def test_any_other_block_stops_the_remaining_hubs(self) -> None:
+        block = SearchError(SearchErrorCode.BLOCKED, "Verify your request")
+        fake = FakeSearch({("JFK", "LAX", DAY): QueryFailure(None, block)})
         report = search_split_tickets(
             FlightQuery("JFK", "NRT", DAY),
             packaged=_packaged_via("LAX"),
-            via=["LAX", "SFO", "ORD"],
+            via=["LAX", "SFO"],
+            fetch="detail",
             search=fake,
         )
         self.assertEqual(len(fake.calls), 1)
-        self.assertEqual([row["hub"] for row in report.skipped_hubs], ["SFO", "ORD"])
+        self.assertEqual(report.skipped_hubs, ({"hub": "SFO", "reason": "blocked"},))
+        self.assertEqual((report.error, report.coverage.stopping_reason), (block, "blocked"))
+
+    def test_a_hub_answered_in_the_same_batch_as_a_rate_limit_is_kept(self) -> None:
+        table = {**_hub_table(), ("JFK", "SFO", DAY): _rate_limited_failure(None)}
+        report = search_split_tickets(
+            FlightQuery("JFK", "NRT", DAY),
+            packaged=_packaged_via("LAX"),
+            via=["SFO", "LAX"],
+            search=FakeSearch(table),
+        )
+        self.assertEqual(report.hubs, ("SFO", "LAX"))
+        self.assertEqual(len(report.itineraries), 1)
         self.assertTrue(report.error and report.error.rate_limited)
+        self.assertEqual(report.coverage.stopping_reason, "rate_limited")
 
     def test_a_rate_limit_on_the_outbound_does_not_search_the_return(self) -> None:
         limited = _rate_limited_failure(FlightQuery("JFK", "LAX", DAY))
@@ -699,7 +745,7 @@ class ViaTests(unittest.TestCase):
         self.assertEqual(report.hubs, ("LAX", "SFO", "ORD", "SEA", "DEN"))
         self.assertEqual(report.hubs_source, "user")
         self.assertEqual(report.max_hubs, 5)
-        self.assertEqual(len(fake.calls), 5)
+        self.assertEqual([len(call) for call in fake.calls], [10])
         self.assertEqual(report.skipped_hubs, ())
         self.assertEqual(len(report.itineraries), 1)
 
@@ -851,6 +897,16 @@ class MixedOneWayTests(unittest.TestCase):
         query = RoundTrip("JFK", "NRT", DAY, BACK)
         offer = _offer(price, (_segment("JFK", "NRT", "10:00", "14:00"),), currency=currency)
         return _report([_ok(query, [offer])], currency)
+
+    def test_a_rate_limit_inside_a_partial_package_search_stops_the_legs(self) -> None:
+        limited = SearchError(SearchErrorCode.BLOCKED, "HTTP 429", rate_limited=True)
+        packaged = _report([replace(self._packaged().queries[0], page_errors=(limited,))])
+        fake = FakeSearch(self._table())
+        report = search_split_tickets(
+            RoundTrip("JFK", "NRT", DAY, BACK), packaged=packaged, search=fake
+        )
+        self.assertEqual(fake.calls, [])
+        self.assertEqual(report.error, limited)
 
     def test_cheapest_outbound_plus_cheapest_return_compared_with_round_trip(self) -> None:
         fake = FakeSearch(self._table())
@@ -1182,6 +1238,19 @@ class SplitCliTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("ERROR: Not sent", out)
 
+    def test_prints_failed_and_partly_loaded_legs(self) -> None:
+        table = _hub_table()
+        table[("JFK", "SFO", DAY)] = QueryFailure(
+            FlightQuery("JFK", "SFO", DAY), SearchError(SearchErrorCode.FETCH_FAILED, "boom")
+        )
+        _code, out, *_ = self._run(
+            ["flights", ROUTE, "--split-tickets", "--split-via", "LAX,SFO"],
+            split_search=_partly_parsed(table),
+        )
+        self.assertIn(f"JFK -> LAX {DAY.isoformat()}  cards_unparsed: 1 of 9", out)
+        self.assertIn(f"ERROR JFK -> SFO {DAY.isoformat()}: boom", out)
+        self.assertNotIn("No flights", out)
+
     def test_zero_hubs_is_rejected_not_replaced_by_the_default(self) -> None:
         code, _out, err, flights, _seen = self._run(
             ["flights", ROUTE, "--split-tickets", "--split-max-hubs", "0"]
@@ -1247,6 +1316,23 @@ class SplitMcpTests(unittest.TestCase):
         self.assertEqual(
             (payload["status"], payload["completeness"], payload["error_code"]),
             ("timeout", "partial", "fetch_failed"),
+        )
+
+    def test_a_partly_loaded_leg_is_partial_and_not_replayed(self) -> None:
+        for _ in range(2):
+            payload, _split = self._call(ROUTE, _partly_parsed(_hub_table()), via="LAX")
+            self.assertNotIn("cached", payload)
+        self.assertEqual(payload["legs"][0]["page_errors"][0]["code"], "cards_unparsed")
+        self.assertNotIn("page_errors", payload["legs"][1])
+        self.assertEqual(payload["coverage"]["stopping_reason"], "partial_results")
+        self.assertEqual(
+            (payload["status"], payload["completeness"], payload["error_code"]),
+            ("ok", "partial", "cards_unparsed"),
+        )
+        payload, _split = self._call(ROUTE, _partly_parsed(_hub_table("12:00")), via="LAX")
+        self.assertEqual(
+            (payload["status"], payload["completeness"], payload["empty_reason"]),
+            ("failed", "partial", "not_loaded"),
         )
 
     def test_every_pairing_rejected_is_filtered_out_and_empty_legs_are_provider_empty(self) -> None:

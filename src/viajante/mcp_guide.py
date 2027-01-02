@@ -338,7 +338,8 @@ length. Each one-way or round-trip query gets a grid, and one search batches the
 public date-calendar days together. Multi-city queries omit it. It does not change offers. An
 unpriced cell carries empty_reason or an error; it is not "no flights".
 A cell that loaded only in part carries page_errors.
-search_explore is dest triage from an origin.
+search_explore is dest triage from an origin. Its report-level page_errors list each
+shop that loaded only in part, with that shop's query.
 search_dates uses bounded per-day public-page GETs and has no fetch parameter. A long
 round-trip window should pass deadline_seconds so finished days return early and the
 rest are deadline, not empty. If it returns blocked, stop that request: a separate
@@ -376,8 +377,8 @@ lead with hidden_city true rows and confirm on booking_url; Viajante does not bo
 
 ## Split tickets
 
-search_split_tickets is opt-in and costs extra searches (capped, sequential, stopped at the
-first recorded cooldown). It builds separately ticketed itineraries only from real one-way
+search_split_tickets is opt-in and costs extra searches (capped, batched across hubs, stopped at the
+first rate limit or block). It builds separately ticketed itineraries only from real one-way
 quotes it fetched: a one-way via a connection airport (`via`, up to 5 IATA codes, or layover
 airports seen in the packaged results) or a round trip as two one-ways. Every itinerary says
 split_ticket true, self_transfer true and connection_protected false. Tell the traveller: if
@@ -390,8 +391,9 @@ currency; other currencies are capped at a few rows. Connection time is measured
 each airport's timezone; a missing timezone or a clock time that is ambiguous or does not
 exist (a DST change) leaves timing unproven (timing_proven false, timing_note): say so.
 Arriving at one airport and leaving from another is rejected as airport_mismatch.
-Envelope: any itinerary is ok (partial if a fetch failed). With none, a failed fetch or
-cooldown wins (rate_limited, blocked, timeout, failed; not_loaded; honour retry_after);
+Envelope: any itinerary is ok (partial if a fetch failed or a leg has page_errors).
+With none, a failed fetch or cooldown wins (rate_limited, blocked, timeout, failed;
+not_loaded; honour retry_after);
 rows that were all rejected are no_results with filtered_out; only provider-empty legs are
 provider_empty (every leg empty, whatever the packaged fare was). coverage is heuristic:
 it never proves other hubs or dates have no fare.
@@ -434,7 +436,8 @@ the final arrival with a named instant (an explicit offset is UTC, a naive time
 is local at the arrival airport) and chronological checks owned segment instants.
 min_stay_days and max_stay_days use owned dates between journeys. min_stay_hours tests
 elapsed hours in UTC at each intervening airport. Fewer than two journeys is unknown.
-Missing, ambiguous, and nonexistent civil times stay unknown.
+Missing, ambiguous, and nonexistent civil times stay unknown. depart_after and arrive_before
+test the local clocks of every journey.
 
 ## Re-checking an offer
 
@@ -456,7 +459,8 @@ not_loaded; incomplete_identity is failed and blocked. Caller-typed values are n
 owned evidence. It is not a booking guarantee; the price is confirmed only on the provider's own
 page.
 
-recheck_offer's query defaults to the offer's evidence query and is replayed. Its price_cap is not
+recheck_offer's query defaults to the offer's evidence query and is replayed, including
+less_emissions and hide_separate_tickets. Its price_cap is not
 sent: a break is listed in filter_violations, which also checks max_stops, airlines and
 exclude_airlines. filters_replayed lists what rode the request. A hand-built offer also needs query
 adults, cabin, max_stops and currency.
@@ -502,7 +506,8 @@ that search's `price_insight` (see Google price level). The stored observation l
 It saves the watch and records its observation (even when the global opt-in is off), so it is
 not read-only. Each run bypasses the replay cache for a fresh search, under the one-search
 lock and provider cooldown. Its envelope is the inner search's, with completeness partial
-when history could not be read (change is then null). It
+when history could not be read (change is then null). errors lists failed queries and
+failed pages. It
 sends no notification and schedules nothing: do not call it in a loop, because Google rate-limits.
 Saving under an existing name replaces that watch, and kind is flight or hotel as in price_history.
 If the saved watches file cannot be read, the list is watches null with status failed, completeness
@@ -527,7 +532,8 @@ search_deals reads it; an argument named on the call wins. search_deals takes ca
 from Explore and from rss feeds the user names. A feed only suggests a route and a date:
 its text is untrusted and its prices are ignored. Each candidate is then shopped once with
 a fresh one-adult economy search. Overlapping windows share live checks by route and day.
-verify=false keeps Explore's own fares (verified false).
+verify=false keeps Explore's own fares (verified false). A partly loaded page behind a
+fare the result relies on makes the envelope partial.
 new_deals passed every named filter; an unknown value never passes one. price_per_km is the
 fare over the great-circle km of every leg. below_typical_low_* compares with the low end of
 Google's own typical_range. drop_from_prior_low_pct needs an earlier observation in the local

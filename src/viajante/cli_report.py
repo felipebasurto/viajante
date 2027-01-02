@@ -361,8 +361,7 @@ def _format_leg_stops(leg: RawJourneyLeg) -> str:
     return label
 
 
-def _print_offer_legs(offer: FlightOffer, query: Trip) -> None:
-    expected = len(query.legs)
+def _print_offer_legs(offer: FlightOffer, expected: int) -> None:
     for index, leg in enumerate(offer.legs[1:], start=2):
         times = f"{_format_clock(leg.departure)} -> {_format_clock(leg.arrival)}"
         label = "return" if expected == 2 else f"leg {index}"
@@ -458,7 +457,7 @@ def _print_report(report, *, sort: FlightSearchSort = "ranked") -> None:
                 _print_google_flights_url(query_url, indent="  ")
             for offer in result.offers:
                 print(_format_offer_row(offer, currency))
-                _print_offer_legs(offer, result.query)
+                _print_offer_legs(offer, len(result.query.legs))
                 if offer.google_flights_url and offer.google_flights_url != query_url:
                     _print_google_flights_url(offer.google_flights_url)
             if result.offers:
@@ -758,6 +757,17 @@ def _print_split_report(report: SplitReport) -> None:
     print(f"  Extra searches: {report.extra_searches} of at most {report.max_extra_searches}")
     if report.error is not None:
         print(f"  ERROR: {report.error.message}")
+    for leg_row in report.legs:
+        label = f"{leg_row['origin']} -> {leg_row['destination']} {leg_row['departure_date']}"
+        failure = leg_row.get("error")
+        # A blocked leg is already reported as the search's own error.
+        if isinstance(failure, dict) and not (
+            failure["code"] in ("no_results", "blocked") or failure.get("rate_limited")
+        ):
+            print(f"  ERROR {label}: {failure['message']}")
+        gaps = leg_row.get("page_errors")
+        for gap in gaps if isinstance(gaps, list) else ():
+            print(f"  {label}  {gap['code']}: {gap['message']}")
     if not report.itineraries:
         print("  (no split itinerary from the quotes returned)")
     for number, itinerary in enumerate(report.itineraries, start=1):
@@ -875,11 +885,17 @@ def _print_explore_report(report: ExploreReport) -> None:
         query = failure.query
         place = query.destination if isinstance(query, FlightQuery) else "?"
         print(f"  ERROR pricing {place}: {failure.error.message}")
-    if report.error is not None and not report.destinations:
+    for partial in report.page_errors:
+        leg = partial.query.legs[0]
+        _print_page_errors((partial.error,), indent=f"  {leg.origin}-{leg.destination}  ")
+    if report.error is not None:
         print(f"  ERROR: {report.error.message}")
-        return
+    coverage = report.coverage
+    if coverage is not None and coverage.stopping_reason in ("rate_limited", "blocked"):
+        print(f"  {(coverage.unsearched or '').partition('; ')[0]}")
     if not report.destinations:
-        print("  (no destinations)")
+        if report.error is None:
+            print("  (no destinations)")
         return
     currency = report.currency
     for row in report.destinations:
@@ -971,6 +987,7 @@ def _print_flex_report(report: FlexSearchReport) -> None:
         print(f"  {gap}")
     for offer in report.offers:
         print(_format_offer_row(offer, report.currency))
+        _print_offer_legs(offer, 2 if report.trip == "rt" else 1)
         if offer.google_flights_url and offer.google_flights_url != report.google_flights_url:
             _print_google_flights_url(offer.google_flights_url)
     _print_google_flights_url(report.google_flights_url, indent="  ")

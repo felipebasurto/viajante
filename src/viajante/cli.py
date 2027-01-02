@@ -134,8 +134,8 @@ def _build_hotel_queries(args: argparse.Namespace) -> Tuple[HotelQuery, ...]:
         raise ValueError(f"check-in date is in the past: {check_in.isoformat()}")
     if args.compare_cancellation and args.allow_non_refundable:
         raise ValueError("--compare-cancellation cannot be combined with --allow-non-refundable")
-    if args.source == "google" and args.compare_cancellation:
-        raise ValueError("--compare-cancellation cannot be combined with --source google")
+    if args.source != "booking" and args.compare_cancellation:
+        raise ValueError(f"--compare-cancellation cannot be combined with --source {args.source}")
     if args.source == "google" and args.min_rating is not None and args.min_rating > 5:
         raise ValueError("--min-rating must be at most 5 with --source google")
     shared = {
@@ -322,7 +322,7 @@ def _run_flights(args: argparse.Namespace) -> int:
     save_report(args, report, extra={"split_tickets": split.to_dict()} if split else None)
 
     code = _exit_code(report)
-    if split is not None and split.error is not None and split.error.rate_limited:
+    if split is not None and split.error is not None:
         return code or 3
     return code
 
@@ -543,7 +543,6 @@ def _run_calendar(args: argparse.Namespace) -> int:
             start, _ = flex_window(around, args.flex_days)
         trip, nights = resolve_date_trip(args.trip, args.nights)
         shop = _owned_shop_filters_from_args(args)
-        market = _market_from_args(args, origin)
         seed = calendar_trip(
             origin,
             destination,
@@ -560,6 +559,7 @@ def _run_calendar(args: argparse.Namespace) -> int:
             exclude_alliances=shop["exclude_alliances"],
             **occupancy,
         )
+        market = _market_from_args(args, origin)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
