@@ -6,6 +6,7 @@ import functools
 import random
 import threading
 import time
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Literal, Optional, Protocol, Sequence, Tuple
@@ -18,7 +19,7 @@ from viajante.control import (
     current_control,
     interruptible_sleep,
 )
-from viajante.dates import nearby_date_grid, validate_nearby_days
+from viajante.dates import nearby_date_grid, prefetch_nearby_days, validate_nearby_days
 from viajante.flight_evidence import _report_with_evidence, _stamp_google_flights_urls
 from viajante.flight_filters import (
     NO_OFFER_FILTERS,
@@ -58,7 +59,7 @@ from viajante.google_flights_detail import (
     GoogleFlightsSource,
 )
 from viajante.google_flights_public import PublicGoogleFlightsHttpSource as GoogleFlightsHttpSource
-from viajante.google_flights_public import classify_failure
+from viajante.google_flights_public import classify_failure, lowest_fare_only
 from viajante.history import recorded_flights
 from viajante.models import (
     DatePriceRow,
@@ -749,6 +750,17 @@ def _attach_nearby_dates(
     note = _nearby_progress(progress)
     updated: list[QueryResult] = []
     stopped = False
+    trips = [r.query for r in report.queries if isinstance(r.query, (FlightQuery, RoundTrip))]
+    if len(trips) > 1 and callable(getattr(source, "fetch_many", None)):
+        nearby_rows = prefetch_nearby_days(
+            source,
+            trips,
+            days,
+            filters=filters,
+            baggage_buffer=baggage_buffer,
+            progress=note,
+            observed=nearby_rows,
+        )
     for result in report.queries:
         if stopped or not isinstance(result.query, (FlightQuery, RoundTrip)):
             updated.append(result)
@@ -770,6 +782,20 @@ def _attach_nearby_dates(
             stopped = True
             progress("nearby dates stopped after a provider block")
     return replace(report, queries=tuple(updated))
+
+
+def _lowest_fare(trip: Trip, cards: Sequence[RawFlightCard]) -> Optional[float]:
+    offers = offers_from_cards(cards, trip, NO_OFFER_FILTERS)
+    return min((offer.price for offer in offers), default=None)
+
+
+def lowest_fares_only() -> AbstractContextManager[None]:
+    """Scope for a ``search_flights`` caller that reads only each query's lowest fare.
+
+    Round trips skip return pages that cannot lower it, so counts and comparisons
+    beside that one offer cover fewer packages. The search must name no local filters.
+    """
+    return lowest_fare_only(_lowest_fare)
 
 
 @controlled

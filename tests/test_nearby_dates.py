@@ -152,11 +152,11 @@ class NearbyReuseTests(unittest.TestCase):
                 )
             )
 
-    def test_partial_pages_are_not_reused_and_deadlines_preserve_known_cells(self):
+    def test_a_partial_page_is_asked_once_more_and_deadlines_preserve_known_cells(self):
         self.source.partial.add(self.query(0))
         self.source.failures[self.query(-1)] = SearchDeadline()
         report = self.run_grid(self.query(0), self.query(1))
-        self.assertEqual(self.source.sent.count(self.query(0)), 3)
+        self.assertEqual(self.source.sent.count(self.query(0)), 2)
         self.assertEqual(self.source.sent.count(self.query(1)), 1)
         for result in report.queries:
             cells = {p.departure_date: p for p in result.nearby_dates.prices}
@@ -169,8 +169,15 @@ class NearbyReuseTests(unittest.TestCase):
         self.source.failures[self.query(-2)] = GoogleFlightsBlocked("paused", status=429)
         report = self.run_grid(self.query(0), self.query(1))
         self.assertIsNone(report.queries[1].nearby_dates)
-        self.assertNotIn(self.query(3), self.source.sent)
         self.assertEqual(report.queries[0].nearby_dates.prices[2].price, 100)
+
+    def test_every_grid_of_a_search_shares_one_batch(self):
+        self.source.failures[self.query(-1)] = ()
+        with patch.object(self.source, "fetch_many", wraps=self.source.fetch_many) as batch:
+            report = self.run_grid(self.query(0), self.query(1), self.query(2))
+        self.assertEqual(batch.call_count, 2, "one batch for the queries, one for their grids")
+        self.assertEqual(self.source.sent.count(self.query(-1)), 1)
+        self.assertIsNone(report.queries[1].nearby_dates.prices[0].price)
 
 
 class NearbyDateGridTests(unittest.TestCase):

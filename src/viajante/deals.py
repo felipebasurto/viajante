@@ -37,7 +37,7 @@ from viajante.feeds import (
     feed_label,
     fetch_feed,
 )
-from viajante.flights import search_flights
+from viajante.flights import lowest_fares_only, search_flights
 from viajante.history import flight_observations, read_observations, short_reason
 from viajante.models import ExploreReport, SearchReport
 from viajante.models_common import _iso_z
@@ -421,12 +421,13 @@ def _check_live(run: _Run, candidates: Sequence[_Candidate], stored: Sequence[Ma
     ]
     run.say(f"deals: checking {len(trips)} fares live")
     run.spent += len(trips)
-    report = search_flights(
-        trips,
-        currency=run.currency,
-        progress=run.progress,
-        **_VERIFY_OPTIONS,
-    )
+    with lowest_fares_only():
+        report = search_flights(
+            trips,
+            currency=run.currency,
+            progress=run.progress,
+            **_VERIFY_OPTIONS,
+        )
     run.checked = report.to_dict()
     lows = iter(_prior_lows(report, stored))
     eligible: dict[_Departure, dict[str, Any]] = {}

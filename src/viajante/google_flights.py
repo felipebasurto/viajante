@@ -766,6 +766,7 @@ class ChromeSweepClient:
                     response.status == 429
                     or response.rate_limited
                     or raw_rpc_error_status(response.text) == RPC_THROTTLE_STATUS
+                    or (get and (response.status == 403 or response.blocked))
                 ):
                     stop.set()
 

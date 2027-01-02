@@ -31,8 +31,8 @@ from viajante.flight_routes import (
     normalize_trip_kind,
 )
 from viajante.google_flights import GoogleFlightsBlocked, RawFlightCard, google_flights_url
+from viajante.google_flights_public import LowestFareBound, classify_failure
 from viajante.google_flights_public import PublicGoogleFlightsHttpSource as GoogleFlightsHttpSource
-from viajante.google_flights_public import classify_failure
 from viajante.models import (
     DateCalendarReport,
     DateCalendarSummary,
@@ -532,6 +532,7 @@ def _date_calendar_for_seed(
     baggage_buffer: int,
     sort: Optional[FlightSort],
     report_progress: Callable[[str], None],
+    observed: Optional[dict[FlightQuery | RoundTrip, DatePriceRow]] = None,
 ) -> DateCalendarReport:
     report_progress(
         f"dates: {seed.origin} -> {seed.destination} "
@@ -540,7 +541,8 @@ def _date_calendar_for_seed(
     )
     started = time.perf_counter()
     try:
-        checkpoint()
+        if observed is None:
+            checkpoint()
         days = _sweep_per_day(
             client,
             seed,
@@ -551,6 +553,7 @@ def _date_calendar_for_seed(
             filters,
             baggage_buffer,
             by_fare=sort in ("fare", "price"),
+            observed=observed,
         )
     except Exception as exc:
         error = classify_failure(exc)
@@ -675,6 +678,16 @@ def search_dates(
     client = source or GoogleFlightsHttpSource(currency=currency, country=country, proxy=proxy)
     reports: list[DateCalendarReport] = []
     try:
+        observed = None
+        if len(trips) > 1 and callable(getattr(client, "fetch_many", None)):
+            observed = prefetch_days(
+                client,
+                [(item, start, end, stay) for item in trips],
+                filters=filters,
+                baggage_buffer=baggage_buffer,
+                progress=report_progress,
+                by_fare=sort in ("fare", "price"),
+            )
         for item in trips:
             reports.append(
                 _date_calendar_for_seed(
@@ -690,6 +703,7 @@ def search_dates(
                     baggage_buffer=baggage_buffer,
                     sort=sort,
                     report_progress=report_progress,
+                    observed=observed,
                 )
             )
     finally:
@@ -813,6 +827,27 @@ def _flex_report_for_seed(
             )
         typical = typical_from_daily_prices([row.day_fare for row in days])
         winner = cheapest_priced_day(days, around)
+        complete = getattr(client, "complete_round_trip", None)
+        if callable(complete) and not (error is not None and error.code == SearchErrorCode.BLOCKED):
+            # The window skipped return pages that could not lower a day's fare. Only the
+            # chosen day needs them all.
+            while winner is not None:
+                shop = _day_trip(seed, winner.departure_date, stay)
+                cards = complete(shop)
+                if cards is None:
+                    break
+                day = winner.departure_date
+                cards_by_day[day] = tuple(cards)
+                row = _with_page_errors(
+                    client,
+                    shop,
+                    _row_from_day_cards(
+                        day, shop, cards, winner.return_date, filters, baggage_buffer
+                    ),
+                )
+                days = tuple(row if old.departure_date == day else old for old in days)
+                typical = typical_from_daily_prices([old.day_fare for old in days])
+                winner = cheapest_priced_day(days, around)
         if winner is None:
             report_progress("no priced day in flex window; no fare")
         elif error is not None and error.code == SearchErrorCode.BLOCKED:
@@ -1005,6 +1040,39 @@ def _priced_day(row: DatePriceRow) -> bool:
     return row.status == "ok" and row.price is not None and row.price > 0
 
 
+def prefetch_nearby_days(
+    source: DaySource,
+    trips: Sequence[FlightQuery | RoundTrip],
+    days: int,
+    *,
+    filters: OfferFilters,
+    baggage_buffer: int,
+    progress: Callable[[str], None],
+    observed: Optional[dict[FlightQuery | RoundTrip, DatePriceRow]] = None,
+) -> dict[FlightQuery | RoundTrip, DatePriceRow]:
+    """Shop the days of every grid in one search together, for ``nearby_date_grid``."""
+    windows = []
+    for trip in trips:
+        try:
+            start, end = flex_window(trip.departure_date, days)
+        except ValueError:
+            continue  # nearby_date_grid reports it
+        nights = (
+            (trip.return_date - trip.departure_date).days if isinstance(trip, RoundTrip) else None
+        )
+        windows.append((trip, start, end, nights))
+    return prefetch_days(
+        source,
+        windows,
+        filters=filters,
+        baggage_buffer=baggage_buffer,
+        progress=progress,
+        by_fare=True,
+        fare_only=True,
+        observed=observed,
+    )
+
+
 def nearby_date_grid(
     source: DaySource,
     trip: FlightQuery | RoundTrip,
@@ -1044,6 +1112,7 @@ def nearby_date_grid(
             filters,
             baggage_buffer,
             by_fare=True,
+            fare_only=True,
             observed=observed,
         )
     except Exception as exc:
@@ -1181,6 +1250,52 @@ def _row_from_day_error(
     )
 
 
+def _window_queries(
+    seed: FlightQuery | RoundTrip, start: date, end: date, nights: Optional[int]
+) -> list[tuple[date, FlightQuery | RoundTrip]]:
+    days = (shift_day(start, offset) for offset in range((end - start).days + 1))
+    return [(day, _day_trip(seed, day, nights)) for day in days]
+
+
+def prefetch_days(
+    source: DaySource,
+    windows: Sequence[tuple[FlightQuery | RoundTrip, date, date, Optional[int]]],
+    *,
+    filters: OfferFilters,
+    baggage_buffer: int,
+    progress: Callable[[str], None],
+    by_fare: bool = False,
+    fare_only: bool = False,
+    observed: Optional[dict[FlightQuery | RoundTrip, DatePriceRow]] = None,
+) -> dict[FlightQuery | RoundTrip, DatePriceRow]:
+    """Shop every distinct day of several windows together, one batch per trip kind.
+
+    Each outcome is kept for this search, so a day two windows share is asked for once.
+    """
+    rows = dict(observed or {})
+    missing = {
+        query: day
+        for window in windows
+        for day, query in _window_queries(*window)
+        if query not in rows
+    }
+    for kind in (FlightQuery, RoundTrip):
+        batch = [(day, query) for query, day in missing.items() if isinstance(query, kind)]
+        if not batch:
+            continue
+        try:
+            fetched = _sweep_queries(
+                source, batch, progress, filters, baggage_buffer, None, by_fare, fare_only
+            )
+        except Exception as exc:
+            fetched = tuple(
+                _row_from_day_error(day, exc, getattr(query, "return_date", None))
+                for day, query in batch
+            )
+        rows.update((query, row) for (_, query), row in zip(batch, fetched, strict=True))
+    return rows
+
+
 def _sweep_per_day(
     source: DaySource,
     seed: FlightQuery | RoundTrip,
@@ -1193,13 +1308,10 @@ def _sweep_per_day(
     cards_by_day: Optional[dict[date, tuple[RawFlightCard, ...]]] = None,
     *,
     by_fare: bool = False,
+    fare_only: bool = False,
     observed: Optional[dict[FlightQuery | RoundTrip, DatePriceRow]] = None,
 ) -> tuple[DatePriceRow, ...]:
-    day_queries: list[tuple[date, FlightQuery | RoundTrip]] = []
-    cursor = start
-    while cursor <= end:
-        day_queries.append((cursor, _day_trip(seed, cursor, nights)))
-        cursor = shift_day(cursor, 1)
+    day_queries = _window_queries(seed, start, end, nights)
     # A nearby grid only needs fares. Reuse priced, fully parsed days from this
     # search, never an empty, failed or partial load. The complete day query
     # includes every provider option and the return date. Local filters, currency,
@@ -1211,7 +1323,7 @@ def _sweep_per_day(
             return tuple(observed[query] for _, query in day_queries)
     try:
         rows = _sweep_queries(
-            source, seed, missing, nights, progress, filters, baggage_buffer, cards_by_day, by_fare
+            source, missing, progress, filters, baggage_buffer, cards_by_day, by_fare, fare_only
         )
     except Exception as exc:
         if observed is None:
@@ -1228,21 +1340,35 @@ def _sweep_per_day(
     )
 
 
+def _with_page_errors(
+    source: DaySource, query: FlightQuery | RoundTrip, row: DatePriceRow
+) -> DatePriceRow:
+    if getattr(source, "transport", None) != "public_page":
+        return row
+    page_error, scope_bound = source.metadata_for(query)  # type: ignore[attr-defined]  # public_page sources carry it
+    page_errors = (classify_failure(page_error),) if page_error is not None else ()
+    card_error = getattr(source, "card_parse_error", None)
+    if callable(card_error):
+        extra = card_error(query)
+        if extra is not None:
+            page_errors = (*page_errors, extra)
+    return replace(row, scope_bound=scope_bound, page_errors=page_errors)
+
+
 def _sweep_queries(
     source: DaySource,
-    seed: FlightQuery | RoundTrip,
     day_queries: list[tuple[date, FlightQuery | RoundTrip]],
-    nights: Optional[int],
     progress: Callable[[str], None],
     filters: OfferFilters,
     baggage_buffer: int,
     cards_by_day: Optional[dict[date, tuple[RawFlightCard, ...]]],
     by_fare: bool,
+    fare_only: bool = False,
 ) -> tuple[DatePriceRow, ...]:
     span = len(day_queries)
 
     def row_for(day: date, day_query: FlightQuery | RoundTrip, result: Any) -> DatePriceRow:
-        returning = _return_for(day, nights)
+        returning = day_query.return_date if isinstance(day_query, RoundTrip) else None
         if isinstance(result, BaseException):
             return _row_from_day_error(day, result, returning)
         if cards_by_day is not None:
@@ -1250,23 +1376,11 @@ def _sweep_queries(
         row = _row_from_day_cards(
             day, day_query, result, returning, filters, baggage_buffer, by_fare=by_fare
         )
-        if getattr(source, "transport", None) == "public_page":
-            page_error, scope_bound = source.metadata_for(day_query)  # type: ignore[attr-defined]  # public_page sources carry it
-            page_errors = (classify_failure(page_error),) if page_error is not None else ()
-            card_error = getattr(source, "card_parse_error", None)
-            if callable(card_error):
-                extra = card_error(day_query)
-                if extra is not None:
-                    page_errors = (*page_errors, extra)
-            row = replace(
-                row,
-                scope_bound=scope_bound,
-                page_errors=page_errors,
-            )
-        return row
+        return _with_page_errors(source, day_query, row)
 
     def note(index: int, day: date) -> None:
-        progress(f"[{index}/{span}] {seed.origin} -> {seed.destination} {day.isoformat()}")
+        query = day_queries[index - 1][1]
+        progress(f"[{index}/{span}] {query.origin} -> {query.destination} {day.isoformat()}")
 
     # ponytail: one-way days stay one multiplexed fetch_many, so their progress
     # lines land together after that batch. A per-response callback on the HTTP
@@ -1304,19 +1418,38 @@ def _sweep_queries(
             if not isinstance(result, SearchDeadline):
                 note(index + 1, day)
 
+        known: dict[int, tuple[int, list[FlightOffer]]] = {}
+
+        def offers_for(index: int, packages: Sequence[RawFlightCard]) -> list[FlightOffer]:
+            # Every unread outbound of a day asks about the same packages.
+            count, offers = known.get(index, (-1, []))
+            if count != len(packages):
+                offers = offers_from_cards(
+                    packages, day_queries[index][1], filters, baggage_buffer=baggage_buffer
+                )
+                known[index] = (len(packages), offers)
+            return offers
+
         def can_change(
             index: int, packages: Sequence[RawFlightCard], outbound: RawFlightCard, listed: float
         ) -> bool:
-            query = day_queries[index][1]
-            offers = offers_from_cards(packages, query, filters, baggage_buffer=baggage_buffer)
+            offers = offers_for(index, packages)
             best = _cheapest_by_fare(offers) if by_fare else _cheapest_by_ranked(offers)
-            return _outbound_can_change_row(query, offers, best, outbound, listed)
+            return _outbound_can_change_row(day_queries[index][1], offers, best, outbound, listed)
 
+        def lowest(index: int, packages: Sequence[RawFlightCard]) -> Optional[float]:
+            return min((offer.price for offer in offers_for(index, packages)), default=None)
+
+        bound: Optional[Callable[..., bool]] = can_change
+        if fare_only:
+            bound = LowestFareBound(lowest)
+        elif cards_by_day is not None and not hasattr(source, "complete_round_trip"):
+            # A flex search also shops the chosen day, so it needs every candidate.
+            bound = None
         try:
             checkpoint()
             trips = [query for _day, query in day_queries]
-            # A flex search also shops the chosen day, so it needs every candidate.
-            window(trips, on_day, can_change if cards_by_day is None else None)
+            window(trips, on_day, bound)
         except Exception as exc:
             rows.extend(row_for(day, query, exc) for day, query in day_queries[len(rows) :])
         return tuple(rows)

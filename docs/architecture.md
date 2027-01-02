@@ -227,6 +227,10 @@ tries at most eight outbound choices, sorted by their displayed amount, and
 opens a return page for each. A date calendar keeps one row per day, so it reads
 each day's cheapest nonstop and connecting outbounds first, for several days at
 once, and then only the return pages whose listed fare could still change the row.
+A nearby-date grid and a deals check keep only the lowest fare, so they start with
+the cheapest outbounds alone. `flex` keeps the skipped candidates of each day and
+reads them for the chosen day only. The missing days of all grids in one search,
+and of all `--nearby` calendars, go out in one batch per trip kind.
 Google lists an outbound at its cheapest package total. Every page read checks
 that, and one package below its listed fare turns the skipping off.
 The return URL encodes the outbound's owned
@@ -322,7 +326,7 @@ Only failures that can succeed on a second try are retried:
 - Empty results, markup drift, and HTTP 5xx may be retried once. The public-page
   sweep does not replay a request after HTTP 429 or raw RPC status 13, and does
   not switch to browser detail after a block. A batch stops
-  scheduling pending work on a block; unsent work reports `request_sent: false`
+  scheduling pending page requests on a block, including HTTP 403 and block pages; unsent work reports `request_sent: false`
   and `attempts: 0`.
 - Google's `/sgsync` verification page ("Verifying your request...") and a
   search form with both airports blank and a two-slot `ds:1` are `blocked`.

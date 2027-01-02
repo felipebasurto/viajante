@@ -115,8 +115,9 @@ For `--trip rt`, the page's displayed outbound amounts are selection references,
 not standalone fares. Viajante checks at most eight outbound candidates on
 selected return pages; only the provider's returned package total is reported.
 The report is scope-bound because additional outbound choices were not checked.
-Date calendars skip a return page when its listed fare is already above what the
-day's row keeps.
+Date calendars, `flex`, nearby-date grids and deals checks skip a return page when
+its listed fare is already above what the day's row keeps. `flex` then reads every
+remaining candidate of the day it chooses.
 
 Named `--max-stops 0` with a named positive `--min-layover` (or a `--via` that needs a layover) keeps both
 constraints and prints one note that they cannot both be met; neither is dropped and no one-stop is invented.
@@ -130,8 +131,8 @@ through N days after, `delta` against the requested date's fare, and `cheapest: 
 on the lowest priced day. A round trip moves the outbound and return dates by the
 same number of days, so the trip stays the same length. The prices come from the
 same public date calendar as `dates` and `flex`. Within one public search, overlapping
-grids share fully parsed, priced days for identical queries. Each grid batches only
-the missing days. The requested day's price uses the eligible fares before `--top`.
+grids share fully parsed, priced days for identical queries. The missing days of every
+grid in one search are fetched together, each distinct day once. The requested day's price uses the eligible fares before `--top`.
 Multi-city queries omit the grid. A day with no price is not "no flights"; read
 `empty_reason` or `error`. The grid does not change `offers`. `0` turns it off.
 

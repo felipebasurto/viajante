@@ -141,9 +141,10 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
   the frame carries the route's price bounds (see above); `filtered_out` counts only rows
   the page returned that the local filter removed.
 - Public round trips check at most eight outbound candidates, one return page each.
-  A calendar (dates, nearby days) skips a return page only when the outbound's listed fare
-  is above every fare the day's row keeps (winner and both `stops_compare` sides). One
-  package below its listed fare turns the skipping off. Flight and flex searches read all.
+  A calendar (dates, flex, nearby days) or a deals check skips a return page only when the
+  outbound's listed fare is above every fare kept (winner and both `stops_compare` sides;
+  the lowest fare alone for nearby days and deals). Flex then reads the rest of its chosen
+  day. One package below its listed fare turns the skipping off. Flight searches read all.
   The provider's package total is the price. Never sum one-way amounts. The result
   is scope-bound.
 - `max_stops` is 0, 1, or 2. The product cannot require 3+ stops; say so or refuse.
@@ -160,7 +161,7 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
   the cheapest owned fare per day for ±N around the requested date, `delta`
   against that date, and `cheapest: true` on the lowest priced day. Round trips
   shift outbound and return together and keep the trip length. The grid is the
-  public date calendar, one batched window per query. Multi-city queries omit it.
+  public date calendar, one batched window for all queries of a search. Multi-city queries omit it.
   An unpriced cell is not "no flights". It does not change `offers`. Library
   `search_flights` / `get_flights` default the argument to 0 so trip and recheck
   do not add a second calendar.
