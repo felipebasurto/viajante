@@ -361,7 +361,8 @@ with the code lists its members. A metro code is never inferred from an airport
 or a city. search_explore accepts the same table as an origin: one catalog per
 member airport, sequential, stopped when a search is rate_limited. Destinations
 are merged; the cheapest fare is kept and origin_airport is the airport it came
-from. top above 30 is clamped to 30 and named in warnings. A month window still
+from. top above 30 is clamped to 30 and named in warnings, as is a skipped destination
+missing from the airport catalogue. A month window still
 shops one date; an empty shop that day is not_loaded for that shopped_date,
 not no_results and not provider_empty for the month.
 search_hidden_city is Skiplagged, not Google. After a named-route
@@ -445,7 +446,8 @@ check_failed, and substituted only with allow_substitute. multiple_matches picks
 gives no price verdict. incomplete_identity sent nothing: the offer lacks flight numbers,
 airports or clocks (`missing` names them); allow_loose_match opts in to carrier plus times and
 labels the result loose_match. check_failed (check_completed false: blocked, rate limited,
-incomplete offers, any provider error) means the check did not run to an answer, not that the
+incomplete offers, any provider error, or a partly failed search with no match) means the
+check did not run to an answer, not that the
 offer is gone; do not retry a rate limit. A closest_candidate on a not_found is a different
 itinerary, for information only. Pass the offer's own currency; a different one is refused.
 The envelope reads: a found itinerary is ok; not_found is no_results only for provider_empty or

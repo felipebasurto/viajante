@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 from viajante.airports import airport_geo
 from viajante.carriers import _passes_airline_filters, parse_airline_codes, parse_alliances
+from viajante.envelope import _FAILURE_PRIORITY, _failure_status
 from viajante.flights import search_flights
 from viajante.google_flights_rpc import RawFlightCard
 from viajante.models import (
@@ -32,6 +33,7 @@ from viajante.models import (
     MultiCity,
     QueryFailure,
     RoundTrip,
+    SearchError,
     SearchErrorCode,
     SearchReport,
     Trip,
@@ -45,12 +47,12 @@ from viajante.storage import write_json_atomic
 from viajante.temporal import zone_instants
 
 SCHEMA_VERSION = 1
-# ponytail: a one-way shop returns every card in one request, so compare them all. A packaged
-# trip shops its next journey once per kept outbound, so cap that fan-out. The cap is a ceiling:
-# the result says how many offers were compared. Upgrade: attach return journeys only to
-# outbounds whose first segment already matches.
+# ponytail: a one-way shop returns every card in one request; the result says how many offers
+# were compared when more than this came back.
 ONE_WAY_TOP = 100
-PACKAGED_TOP = 20
+# Both transports fetch every package before `top` applies, and a capped package pool hides
+# its own truncation, so compare them all.
+PACKAGED_TOP = sys.maxsize
 # ponytail: heuristic ceiling for "close alternative" when no flight number is shared.
 CLOSE_DEPARTURE_MINUTES = 90
 CAVEAT = (
@@ -708,8 +710,7 @@ def recheck_offer(
             out["checked_at"] = None
         if error.code == SearchErrorCode.NO_RESULTS:
             return _not_found(out, "provider_empty")
-        reason = "rate_limited" if error.rate_limited else error.code.value
-        return _check_failed(out, reason, dict(error.to_dict()))
+        return _search_failed(out, error)
 
     fresh: list[Mapping[str, Any]] = [item.to_dict(report.currency) for item in result.offers]
     complete = []
@@ -733,7 +734,8 @@ def recheck_offer(
         )
         if not missing and not airports_missing and not numbers_missing:
             complete.append((item, journeys))
-    if result.eligible_count > len(result.offers):
+    # An uncapped package list is shorter than its count only where duplicates were dropped.
+    if not packaged and result.eligible_count > len(result.offers):
         out["offers_truncated"] = True
         notes.append(
             f"Only the {len(result.offers)} cheapest of {result.eligible_count} eligible "
@@ -769,6 +771,12 @@ def recheck_offer(
         found, journeys = identical[0]
         out["filter_violations"] = _violations(found, journeys, trip, prep.price_cap)
         return _found(out, found, report.currency, price, "identical")
+
+    # A page that failed may have held the original, so its absence proves nothing.
+    failures = [e for e in result.page_errors if e.code != SearchErrorCode.NO_RESULTS]
+    if failures:
+        worst = min(failures, key=lambda e: _FAILURE_PRIORITY.index(_failure_status(e.to_dict())))
+        return _search_failed(out, worst)
 
     incomplete = len(fresh) - len(complete)
     if incomplete:
@@ -848,6 +856,11 @@ def _found(
 def _not_found(out: dict[str, object], reason: str) -> dict[str, object]:
     out.update(outcome="not_found", current=None, reason=reason)
     return out
+
+
+def _search_failed(out: dict[str, object], error: SearchError) -> dict[str, object]:
+    reason = "rate_limited" if error.rate_limited else error.code.value
+    return _check_failed(out, reason, dict(error.to_dict()))
 
 
 def _check_failed(

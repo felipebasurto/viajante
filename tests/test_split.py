@@ -1079,6 +1079,13 @@ class SplitCliTests(unittest.TestCase):
                 self.assertNotIn("does not support", err)
                 self.assertNotEqual(code, 1, err)
 
+    def test_depart_before_and_arrive_after_reach_the_split_search(self):
+        argv = ["flights", ROUTE, "--split-tickets", "--split-via", "LAX"]
+        *_, seen = self._run([*argv, "--depart-before", "07:00", "--arrive-after", "22:00"])
+        self.assertEqual(
+            seen["filters"], SplitFilters(OfferFilters(depart_before=420, arrive_after=1320))
+        )
+
     def test_top_caps_split_output_and_saved_pairings(self):
         table = _hub_table()
         second = table[("LAX", "NRT", DAY)][0]
@@ -1209,6 +1216,9 @@ class SplitMcpTests(unittest.TestCase):
             ROUTE, FakeSearch(_hub_table()), via="LAX", depart_after="07:00"
         )
         self.assertEqual(len(payload["itineraries"]), 1)
+        for bound in ({"depart_before": "07:00"}, {"arrive_after": "23:30"}):
+            payload, _split = self._call(ROUTE, FakeSearch(_hub_table()), via="LAX", **bound)
+            self.assertEqual(payload["itineraries"], [])
 
     def test_a_recorded_cooldown_is_a_rate_limited_envelope_with_its_retry_fields(self) -> None:
         now = time.time()

@@ -2275,6 +2275,31 @@ class ExploreTopClampTests(unittest.TestCase):
             )
 
 
+class ExploreUncataloguedTests(unittest.TestCase):
+    def _search(self, origin: str, *codes: str):
+        places = tuple(CompactExplorePlace(code, code, "") for code in codes)
+        source = FakeExploreSource(places, prices={"LHR": (_card(price="$40"),)})
+        return search_explore(origin, date(2026, 12, 1), days=1, currency="USD", source=source)
+
+    def test_an_uncatalogued_destination_is_skipped_and_named(self) -> None:
+        for origin in ("JFK", "NYC"):
+            with self.subTest(origin):
+                report = self._search(origin, "XXX", "LHR")
+                self.assertEqual([row.iata for row in report.destinations], ["LHR"])
+                self.assertEqual(len(report.warnings), 1)
+                self.assertIn("XXX", report.warnings[0])
+                alone = stamp_search(self._search(origin, "XXX").to_dict())
+                self.assertEqual(alone["empty_reason"], "not_loaded")
+
+    def test_stop_on_block_halts_the_remaining_metro_airports(self) -> None:
+        source = FakeExploreSource(GoogleFlightsBlocked("paused"))
+        report = search_explore(
+            "NYC", date(2026, 12, 1), days=1, currency="USD", source=source, stop_on_block=True
+        )
+        self.assertEqual(len(source.explore_origins), 1)
+        self.assertEqual(report.coverage.stopping_reason, "blocked")
+
+
 class ExploreWindowMissTests(unittest.TestCase):
     def _source(self) -> FakeExploreSource:
         class Source(FakeExploreSource):

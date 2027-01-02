@@ -856,8 +856,16 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             if isinstance(results[0], BaseException):
                 raise results[0]
             return results[0]
-        slots, _halt, _client = self._return_slots(client, trip, matched)
-        return self._round_trip_packages(trip, matched, _cached_return_reader(slots))
+        slots, halt, _client = self._return_slots(client, trip, matched)
+        try:
+            packages = self._round_trip_packages(trip, matched, _cached_return_reader(slots))
+        except Exception:
+            if halt is not None and halt.status == 429:
+                raise halt from None
+            raise
+        if halt is not None and halt.status == 429:
+            self._query_meta[trip] = (halt, True)
+        return packages
 
     def _read_selected_return(
         self, trip: RoundTrip, outbound: RawFlightCard
@@ -887,7 +895,9 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 self.partial_error = SearchDeadline()
                 break
             except Exception as exc:
-                self.partial_error = exc
+                # An empty return page must not hide an earlier failure.
+                if self.partial_error is None or not isinstance(exc, NoFlightsFound):
+                    self.partial_error = exc
                 if isinstance(exc, GoogleFlightsBlocked):
                     break
         if not complete:
@@ -1329,6 +1339,8 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 limited = halt is not None and halt.status == 429
                 results[index] = halt if limited and isinstance(exc, GoogleFlightsBlocked) else exc
             else:
+                if halt is not None and halt.status == 429 and halt in day.slots:
+                    self._query_meta[trips[index]] = (halt, True)
                 if can_change is not None and None in day.slots:
                     self._skipped[trips[index]] = (boards[index], day)
         return halt, client

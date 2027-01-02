@@ -124,7 +124,7 @@ class _Run:
     found: dict[str, dict[str, Any]] = field(default_factory=dict)
     checked: Mapping[str, Any] = field(default_factory=dict)
     spent: int = 0
-    blocked: bool = False
+    blocked: Optional[str] = None  # why nothing more is sent
 
     def say(self, line: str) -> None:
         if self.progress is not None:
@@ -350,7 +350,7 @@ def _from_explore(run: _Run, candidates: dict[_Departure, _Candidate], top: int)
         source: dict[str, Any] = {"source": "explore", "origin": home}
         run.sources.append(source)
         if run.blocked:
-            source.update(status="not_sent", reason="rate_limited")
+            source.update(status="not_sent", reason=run.blocked)
             continue
         report = search_explore(
             home,
@@ -362,6 +362,7 @@ def _from_explore(run: _Run, candidates: dict[_Departure, _Candidate], top: int)
             min_distance_km=run.filters.get("min_distance_km"),
             currency=run.currency,
             progress=run.progress,
+            stop_on_block=True,
         )
         assert isinstance(report, ExploreReport)
         failures = [
@@ -370,7 +371,10 @@ def _from_explore(run: _Run, candidates: dict[_Departure, _Candidate], top: int)
         ]
         if report.error is not None:
             failures.append({"query": {"origin": home}, "error": dict(report.error.to_dict())})
-        run.blocked = any(row["error"].get("rate_limited") for row in failures)
+        if any(row["error"].get("rate_limited") for row in failures):
+            run.blocked = "rate_limited"
+        elif any(row["error"]["code"] == "blocked" for row in failures):
+            run.blocked = "blocked"
         run.rows += failures
         run.spent += report.coverage.attempted if report.coverage else 0
         source.update(
@@ -607,7 +611,7 @@ def search_deals(
             run.keep(deal)
             run.rows.append({"query": candidate.label(), "offers": [deal]})
         elif run.blocked:
-            run.skipped(candidate, "rate_limited")
+            run.skipped(candidate, run.blocked)
         else:
             to_check.append(candidate)
     _check_live(run, to_check, stored)

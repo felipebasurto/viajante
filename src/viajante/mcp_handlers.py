@@ -544,6 +544,8 @@ def search_split_tickets_tool(
     depart_window: Optional[str] = None,
     arrive_before: Optional[str] = None,
     depart_after: Optional[str] = None,
+    depart_before: Optional[str] = None,
+    arrive_after: Optional[str] = None,
     max_duration: Optional[float] = None,
     min_layover: Optional[float] = None,
     max_layover: Optional[float] = None,
@@ -587,6 +589,8 @@ def search_split_tickets_tool(
     # Hub requirements apply to the pair. Each ticket keeps its own connection filters.
     offer = _time_filters(depart_window, arrive_before, depart_after)
     offer.update(
+        depart_before=parse_named_clock(depart_before, role="depart-before"),
+        arrive_after=parse_named_clock(arrive_after, role="arrive-after"),
         max_duration_hours=max_duration,
         min_layover_hours=min_layover,
         max_layover_hours=max_layover,

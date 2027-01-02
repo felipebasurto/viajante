@@ -394,7 +394,8 @@ browser UA. Flight pages block images, media, and fonts; Booking.com blocks imag
 
 The named filters apply to split itineraries too, on evidence each itinerary owns.
 A hub split (one way, through a hub) is one journey: `--depart-window`,
-`--depart-after` and `--arrive-before` read its first departure and last arrival;
+`--depart-after`, `--depart-before`, `--arrive-before` and `--arrive-after` read its
+first departure and last arrival;
 `--max-duration` reads each ticket; `--min-layover`, `--max-layover`, `--via`,
 `--exclude-via`, `--no-overnight` and `--require-overnight` read the hub connection
 (`--via` and `--exclude-via` name hubs, as `--split-via` does); `--exclude-airports`
@@ -727,7 +728,9 @@ rest of the owned table) runs that catalog once per member airport, in order,
 and merges destinations: the cheapest fare is kept and `origin_airport` names
 the airport. A rate limit stops the airports that have not run. `--nearby`
 with a metro code is an error. `--top` above 30 is clamped to 30 and named in
-`warnings`. Owned destinations are then
+`warnings`. A catalog destination missing from the airport catalogue is skipped
+and named there too; with no other destination the result is `not_loaded`.
+Owned destinations are then
 shopped over the public page as ordinary one-way searches on the start date
 only, even when `--month` names the rest of the month. An empty shop on
 that date is `not_loaded` with `shopped_date`. It is not `no_results` and not
@@ -987,7 +990,7 @@ are returned but not recorded as owned evidence):
 | `incomplete_identity` | The offer lacks flight numbers, airports or clocks. `check_completed` is false, `missing` names the fields, and no search was sent (`checked_at` is null). Exit 2. |
 | `not_found` | A completed check found nothing. `reason` is `provider_empty`, `filtered` (Google returned offers but none passed the query's own constraints), or `not_among_offers`. A close alternative (a different flight number at similar times) is listed as `closest_candidate` with its `differences`, for information only. |
 | `substituted` | Only with `--allow-substitute` (MCP `allow_substitute`): no identical itinerary, but a close alternative between the same end airports (a shared flight number, or on every journey a first departure within 90 minutes of the original on the same marketing carrier). `differences` lists what provably differs; `null` is unknown. |
-| `check_failed` | The check did not run to an answer; this says nothing about whether the offer still exists. `check_completed` is false, with `reason` and `error`. `reason` is `blocked`, `rate_limited`, `markup_drift`, `rejected`, `fetch_failed`, `browser_unavailable`, `currency_mismatch`, or `incomplete_offers` (fresh round-trip or multi-city offers came back without every journey, because the follow-up search for the next journey failed or was ambiguous, and nothing matched). Do not retry a rate limit. |
+| `check_failed` | The check did not run to an answer; this says nothing about whether the offer still exists. `check_completed` is false, with `reason` and `error`. `reason` is `blocked`, `rate_limited`, `markup_drift`, `cards_unparsed`, `deadline`, `rejected`, `fetch_failed`, `browser_unavailable`, `currency_mismatch`, or `incomplete_offers` (fresh round-trip or multi-city offers came back without every journey, because the follow-up search for the next journey failed or was ambiguous, and nothing matched). When nothing matched and part of the search failed (`page_errors`), the most severe failure is reported, a rate limit first. Do not retry a rate limit. |
 
 Over MCP the result also carries the shared envelope (read it first). Found outcomes
 (`same_price`, `price_changed`, `substituted`, `multiple_matches`) are `ok` / `complete`.
@@ -1025,8 +1028,8 @@ note: each fresh outbound carries the one return that is unique at its cheapest
 package price, so a still-buyable original return can read as a different
 itinerary. A re-check is not a booking guarantee: the price and terms are
 confirmed only on the provider's own page. The fresh search compares up to the
-100 cheapest one-way offers (20 for packaged trips); the result notes any
-truncation.
+100 cheapest one-way offers, and the result notes any truncation. For packaged
+trips it compares every package the search fetched.
 
 ## Price history and watches
 

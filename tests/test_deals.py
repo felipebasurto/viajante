@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +27,7 @@ from viajante.history import ENV_RECORD
 from viajante.models import (
     ExploreDestination,
     ExploreReport,
+    FlightQuery,
     PriceInsight,
     QueryFailure,
     QuerySuccess,
@@ -208,6 +210,23 @@ class DealTests(unittest.TestCase):
         result = self.run_deals(origins=["JFK", "BOS"], currency="USD")
         self.assertEqual((len(self.explores), self.checked), (1, []))
         self.assertEqual((result["status"], result["empty_reason"]), ("rate_limited", "not_loaded"))
+
+    def test_a_block_without_a_cooldown_sends_no_check(self) -> None:
+        paused = QueryFailure(
+            FlightQuery("JFK", "CDG", START), SearchError(SearchErrorCode.BLOCKED, "paused")
+        )
+
+        def explore(*args, **kwargs) -> ExploreReport:
+            return replace(self._explore(*args, **kwargs), pricing_errors=(paused,))
+
+        with patch("viajante.deals.search_explore", explore):
+            result = self.run_deals(origins=["JFK", "BOS"], currency="USD")
+        self.assertEqual((len(self.explores), self.checked), (1, []))
+        self.assertEqual((result["status"], result["empty_reason"]), ("blocked", "not_loaded"))
+        coverage = result["coverage"]
+        self.assertEqual(coverage["sources"][1]["reason"], "blocked")
+        self.assertEqual({row["reason"] for row in coverage["unsearched"]}, {"blocked"})
+        self.assertTrue(self.explores[0]["stop_on_block"])
 
     def test_the_budget_covers_pricing_and_checks(self) -> None:
         self.run_deals(query_budget=5)

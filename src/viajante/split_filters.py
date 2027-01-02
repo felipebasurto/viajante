@@ -71,8 +71,11 @@ def _clocks_pass(departure: str | None, arrival: str | None, offer: OfferFilters
         start, end = offer.depart_window
         if not start <= minutes <= end:
             return False
-    return _passes_clock_bound(departure, offer.depart_after, before=False) and _passes_clock_bound(
-        arrival, offer.arrive_before, before=True
+    return (
+        _passes_clock_bound(departure, offer.depart_after, before=False)
+        and _passes_clock_bound(departure, offer.depart_before, before=True)
+        and _passes_clock_bound(arrival, offer.arrive_before, before=True)
+        and _passes_clock_bound(arrival, offer.arrive_after, before=False)
     )
 
 
@@ -145,14 +148,9 @@ def search_bounds(filters: Optional[SplitFilters], *, end: str) -> dict[str, obj
     if filters is None:
         return {}
     offer = filters.offer
-    bounds: dict[str, object] = {}
-    if offer.max_duration_hours is not None:
-        bounds["max_duration_hours"] = offer.max_duration_hours
+    names = ["max_duration_hours"]
     if end in ("journey", "first"):
-        if offer.depart_after is not None:
-            bounds["depart_after"] = offer.depart_after
-        if offer.depart_window is not None:
-            bounds["depart_window"] = offer.depart_window
-    if end in ("journey", "last") and offer.arrive_before is not None:
-        bounds["arrive_before"] = offer.arrive_before
-    return bounds
+        names += ["depart_after", "depart_before", "depart_window"]
+    if end in ("journey", "last"):
+        names += ["arrive_before", "arrive_after"]
+    return {name: value for name in names if (value := getattr(offer, name)) is not None}
