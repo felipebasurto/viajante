@@ -397,19 +397,23 @@ def _run_trip(args: argparse.Namespace) -> int:
     ):
         print(note, file=sys.stderr)
 
-    report = search_trip(
-        trips,
-        hotel_query,
-        top=args.top,
-        baggage_buffer=args.baggage_buffer,
-        progress=lambda line: print(line, file=sys.stderr),
-        sort=args.sort,
-        fetch=args.fetch,
-        currency=args.currency,
-        country=args.country,
-        hotel_source=args.source,
-        **shop,
-    )
+    try:
+        report = search_trip(
+            trips,
+            hotel_query,
+            top=args.top,
+            baggage_buffer=args.baggage_buffer,
+            progress=lambda line: print(line, file=sys.stderr),
+            sort=args.sort,
+            fetch=args.fetch,
+            currency=args.currency,
+            country=args.country,
+            hotel_source=args.source,
+            **shop,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     _print_report(report.flights, sort=args.sort)
     _print_hotel_report(report.hotels)
     _print_trip_total(report)

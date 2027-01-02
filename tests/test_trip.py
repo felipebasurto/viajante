@@ -247,6 +247,37 @@ class TripJoinTests(unittest.TestCase):
         self.assertEqual(total.hotel_stay, 500)
         self.assertEqual(total.total, 1230)
 
+    def test_stay_inside_a_two_one_way_itinerary_counts_both_journeys(self) -> None:
+        out = QuerySuccess(
+            query=FlightQuery("JFK", "LHR", date(2026, 12, 10)),
+            raw_count=1,
+            eligible_count=1,
+            offers=(_flight_offer(price=400),),
+        )
+        back = QuerySuccess(
+            query=FlightQuery("LHR", "JFK", date(2026, 12, 17)),
+            raw_count=1,
+            eligible_count=1,
+            offers=(_flight_offer(price=300),),
+        )
+
+        def stay(first: int, last: int) -> HotelSearchReport:
+            query = HotelQuery("London", date(2026, 12, first), date(2026, 12, last))
+            return _hotel_report(
+                HotelQuerySuccess(query, _applied(), 1, 1, (_hotel_offer(total_price=500),))
+            )
+
+        for first, last in ((11, 17), (10, 16), (11, 16)):
+            with self.subTest(first=first, last=last):
+                total = owned_trip_total(_flight_report(out, back), stay(first, last))
+                assert total is not None
+                self.assertEqual((total.flight_fare, total.total), (700, 1200))
+        self.assertIsNone(owned_trip_total(_flight_report(out, back), stay(18, 20)))
+        failed = QueryFailure(
+            query=out.query, error=SearchError(SearchErrorCode.NO_RESULTS, "no flights")
+        )
+        self.assertIsNone(owned_trip_total(_flight_report(failed, back), stay(11, 17)))
+
     def test_same_route_on_separate_dates_sums_each_requested_journey(self) -> None:
         first = FlightQuery("SIN", "MEL", date(2026, 11, 6))
         second = FlightQuery("SIN", "MEL", date(2026, 11, 7))
@@ -439,6 +470,13 @@ class TripJoinTests(unittest.TestCase):
                     ),
                     hotel,
                 )
+        flights.assert_not_called()
+
+    def test_search_trip_rejects_invalid_hotel_search_before_fetch(self) -> None:
+        hotel = HotelQuery("Melbourne", date(2026, 11, 6), date(2026, 11, 10), entire_home=True)
+        with patch("viajante.trip.search_flights") as flights:
+            with self.assertRaisesRegex(ValueError, "entire_home"):
+                search_trip((_sin_mel(),), hotel, hotel_source="skiplagged")
         flights.assert_not_called()
 
     def test_trip_total_rejects_invented_zero(self) -> None:
@@ -636,7 +674,7 @@ class TripShopFilterTests(unittest.TestCase):
 class NearbyTripTests(unittest.TestCase):
     def test_nearby_expands_london_and_does_not_sum_alternative_fares(self) -> None:
         packaged = parse_flight_plan(
-            ["BOS-LHR:2026-09-18:2026-09-22"],
+            ["BOS-LHR:2026-12-18:2026-12-22"],
             trip="rt",
             max_stops=1,
         )
@@ -657,7 +695,7 @@ class NearbyTripTests(unittest.TestCase):
         source = FakeFlightSource((_card(price="€90"),))
         hotels = _hotel_report(
             HotelQuerySuccess(
-                query=HotelQuery("London", date(2026, 9, 18), date(2026, 9, 22)),
+                query=HotelQuery("London", date(2026, 12, 18), date(2026, 12, 22)),
                 applied=_applied(),
                 raw_count=1,
                 eligible_count=1,
@@ -670,7 +708,7 @@ class NearbyTripTests(unittest.TestCase):
         ):
             report = search_trip(
                 expanded,
-                HotelQuery("London", date(2026, 9, 18), date(2026, 9, 22)),
+                HotelQuery("London", date(2026, 12, 18), date(2026, 12, 22)),
                 fetch="sweep",
                 baggage_buffer=0,
             )

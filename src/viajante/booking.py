@@ -124,6 +124,10 @@ def _check_stay_dates(page, query: HotelQuery) -> None:
             )
 
 
+class BookingCardsUnparsed(RuntimeError):
+    """Booking listed property cards and none of them could be parsed."""
+
+
 class BookingResultsTimeout(TimeoutError):
     """Cards or empty state never appeared; likely consent, challenge, or markup drift."""
 
@@ -320,7 +324,7 @@ class BookingHotelsSource:
                     continue
             if not cards:
                 self._record_failure(page)
-                raise RuntimeError(
+                raise BookingCardsUnparsed(
                     f"Booking results page {_page_where(page)} listed "
                     f"{len(provider_cards[:limit])} "
                     "property cards and none could be parsed, so availability is unknown. "

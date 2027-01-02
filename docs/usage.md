@@ -953,6 +953,7 @@ the flight fare and hotel stay, not a reservation or a quote for every trip
 expense. Trip searches support adult occupancy only.
 
 Each requested dated flight journey contributes its cheapest owned fare.
+Overlap compares the stay with the span from the first to the last flight date.
 Only nearby or metro airport alternatives for the same dated journey share a
 minimum;
 separate dates and different multi-city legs are not collapsed.

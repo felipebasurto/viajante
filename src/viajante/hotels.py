@@ -15,6 +15,7 @@ from typing import Callable, Literal, Optional, Protocol, Sequence, Tuple
 from viajante.airports import great_circle_km
 from viajante.booking import (
     BookingBlocked,
+    BookingCardsUnparsed,
     BookingHotelsSource,
     BookingResultsTimeout,
     BookingStayMismatch,
@@ -283,7 +284,7 @@ def _gives_up(exc: BaseException, failure: SearchError) -> bool:
 def _classify_hotel_failure(exc: BaseException) -> SearchError:
     if isinstance(exc, BookingBlocked):
         return SearchError(code=SearchErrorCode.BLOCKED, message=str(exc))
-    if isinstance(exc, BookingStayMismatch):
+    if isinstance(exc, (BookingStayMismatch, BookingCardsUnparsed)):
         return SearchError(code=SearchErrorCode.MARKUP_DRIFT, message=str(exc))
     if isinstance(exc, BookingResultsTimeout):
         return SearchError(
@@ -464,7 +465,7 @@ def _failed_report(
 def validate_hotel_search_args(queries: Sequence[HotelQuery], *, top: int, source: str) -> None:
     """Every check on search arguments alone, before any lock, fetch or state write.
 
-    Shared by `search_hotels`, the MCP tool and saved watches so they reject the same input.
+    Shared by `search_hotels`, `search_trip`, the MCP tool and saved watches so they reject the same input.
     """
     if not queries:
         raise ValueError("at least one query is required")

@@ -2292,6 +2292,17 @@ class TripCliTests(unittest.TestCase):
         self.assertEqual(trip.carry_on, 1)
         self.assertEqual(trip.price_cap, 200)
 
+    def test_trip_reports_a_refused_search_as_an_error(self) -> None:
+        err = io.StringIO()
+        with patch("viajante.trip.search_flights") as flights, redirect_stderr(err):
+            code = main(
+                ["trip", self.route, "--hotel", "Melbourne", "--source", "skiplagged",
+                 "--entire-home", "--currency", "USD"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("error: entire_home is not supported", err.getvalue())
+        flights.assert_not_called()
+
     def test_trip_unnamed_shop_filters_stay_unset(self) -> None:
         with (
             patch("viajante.cli.search_trip") as search,
