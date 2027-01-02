@@ -1302,6 +1302,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     debug = _debug_requested(raw)
     raw = [item for item in raw if item != "--debug"]
     parser = _cli_parser()
+    # argparse reads a southern latitude such as -33.87,151.21 as an option.
+    for index in range(len(raw) - 1, 0, -1):
+        if raw[index - 1] == "--near" and raw[index][:1] == "-" and "," in raw[index]:
+            raw[index - 1 : index + 1] = [f"--near={raw[index]}"]
     try:
         args = parser.parse_args(raw)
     except SystemExit as exc:

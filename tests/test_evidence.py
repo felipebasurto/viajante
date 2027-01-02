@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import _isolate  # noqa: F401
 import unittest
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from viajante import evidence, mcp_handlers
 from viajante.control import SearchCancelled
+from viajante.models import DateCalendarSummary, HotelRoomRate, NearbyDatePrice, PriceInsight
 
 URL = "https://www.google.com/travel/flights?hl=en&curr=USD&booking_token=abc"
 FLIGHTS = {
@@ -72,6 +74,53 @@ class VerifyAnswerTests(unittest.TestCase):
             },
         )
         self.assertFalse(result["ok"])
+
+    def test_an_amount_after_an_airport_code_or_comma_is_checked(self) -> None:
+        evidence.record(FLIGHTS)
+        for draft, claim in (
+            ("JFK to LHR 99 USD", "99 USD"),
+            ("JFK-LHR\n99 GBP", "99 GBP"),
+            ("LHR 99€", "99€"),
+            ("MAD 99 USD", "99 USD"),
+            ("Option 291, USD 99", "USD 99"),
+            ("GBP 99 USD 291", "GBP 99"),
+        ):
+            with self.subTest(draft=draft):
+                self.assertIn(
+                    {"kind": "amount", "text": claim}, evidence.verify_answer(draft)["unowned"]
+                )
+        self.assertTrue(evidence.verify_answer("MAD 291 USD, then LHR 295 USD")["ok"])
+
+    def test_every_returned_amount_is_owned_and_other_numbers_are_not(self) -> None:
+        day = date(*_isolate.FROZEN_TODAY) + timedelta(days=30)
+        insight = PriceInsight("low", 410.0, (600.0, 900.0), "USD", "Prices are currently low")
+        cell = NearbyDatePrice(day, 1, price=350.0, delta=-100.0)
+        rate = HotelRoomRate("King", 700.0, 175.0, 80.0, 2, True, True, (), None)
+        summary = DateCalendarSummary(1100.0, 1250.0, 1500.0, day, 4)
+        evidence.record(
+            {
+                "currency": "USD",
+                "queries": [
+                    {
+                        "query": {"price_cap": 2000, "google_filters": {"max_price": 2000}},
+                        "price_insight": insight.to_dict(),
+                        "nearby_dates": {"prices": [cell.to_dict()]},
+                    }
+                ],
+                "rates": [rate.to_dict()],
+                "summary": summary.to_dict(),
+                "skipped_seen": [{"alerted_price": 520.0, "drop_from_prior_low_pct": 30.0}],
+                "drop": {"price_change": -60.0, "drop_percent": 12.0},
+                "filters": {"max_price": 3000.0},
+                "coverage": {"filtered_out": {"max_price": 7}},
+            }
+        )
+        for amount in (410, 600, 900, 100, 175, 80, 1100, 1250, 1500, 520, 60):
+            with self.subTest(amount=amount):
+                self.assertTrue(evidence.verify_answer(f"{amount} USD")["ok"])
+        for other in (2, 4, 7, 12, 30, 2000, 3000):
+            with self.subTest(other=other):
+                self.assertFalse(evidence.verify_answer(f"{other} USD")["ok"])
 
     def test_a_zero_amount_owns_only_zero(self) -> None:
         offer = {"airline": "Icelandair", "price": 291.0, "baggage_buffer": 0}

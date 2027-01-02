@@ -33,6 +33,9 @@ class _BatchClient(ChromeSweepClient):
         self._second_started = asyncio.Event()
         self._first_returned = asyncio.Event()
 
+    async def _aget(self, url, timeout, cancel_event=None):
+        return await self._apost(url, "", {}, timeout, cancel_event)
+
     async def _apost(self, url, data, headers, timeout, cancel_event=None):
         index = int(url.rsplit("/", 1)[-1])
         self._started.append(index)
@@ -87,6 +90,16 @@ class SweepStopPolicyTests(unittest.TestCase):
         self.assertEqual(responses[0].status, 200)
         self.assertTrue(responses[0].request_sent)
         self.assertEqual(responses[0].attempts, 1)
+
+    def test_a_blocked_page_stops_queued_gets(self) -> None:
+        for trigger in (
+            SweepHttpResponse(403, "", "https://example.test/0"),
+            SweepHttpResponse(200, "", "https://www.google.com/sgsync?url=x"),
+        ):
+            client = _BatchClient(trigger)
+            jobs = [SweepPost(f"https://example.test/{i}", "", {}) for i in range(5)]
+            responses = asyncio.run(client._apost_many(jobs, 1.0, [None] * 5, get=True))
+            self._assert_queued_jobs_were_not_sent(client, responses)
 
 
 class BatchWaitTests(unittest.TestCase):

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import date
-from typing import Any, Callable, Mapping, Optional, Sequence, cast
-from urllib.parse import urlencode, urlsplit
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, cast
+from urllib.parse import urlencode
 
 from viajante.airports import same_city_iata
 from viajante.carriers import ALLIANCE_TFS_CODE, _airline_filter_hit
@@ -37,6 +39,7 @@ from viajante.google_flights_explore_browser import capture_catalog, explore_ses
 from viajante.google_flights_page import (
     ds1_error_frame_status,
     extract_ds1_data,
+    is_blank_route_form,
     page_tree,
     parse_shopping_page,
     price_insight_from_page,
@@ -68,6 +71,7 @@ from viajante.models import (
 from viajante.orchestration import classify_failure as classify_provider_failure
 from viajante.parsers import parse_price, parse_stops_count
 from viajante.ratelimit import (
+    BLANK_ROUTE_MESSAGE,
     PAUSE_MESSAGE,
     note_rate_limited,
     note_repeated_throttle,
@@ -91,6 +95,41 @@ def _ranked_outbounds(cards: Sequence[RawFlightCard]) -> tuple[RawFlightCard, ..
 CanChange = Callable[[int, Sequence[RawFlightCard], RawFlightCard, float], bool]
 
 
+class LowestFareBound:
+    """A ``CanChange`` for a caller that keeps only each trip's lowest fare."""
+
+    def __init__(self, lowest: Callable[[int, Sequence[RawFlightCard]], Optional[float]]) -> None:
+        self._lowest = lowest
+
+    def __call__(
+        self, index: int, packages: Sequence[RawFlightCard], _outbound: RawFlightCard, listed: float
+    ) -> bool:
+        # A tie can still win on duration, so only a higher fare is ruled out.
+        best = self._lowest(index, packages)
+        return best is None or listed <= best
+
+
+TripFare = Callable[[Trip, Sequence[RawFlightCard]], Optional[float]]
+_LOWEST_FARE_ONLY: ContextVar[Optional[TripFare]] = ContextVar("lowest_fare_only", default=None)
+
+
+@contextlib.contextmanager
+def lowest_fare_only(lowest: TripFare) -> Iterator[None]:
+    """Round trips searched inside read only the return pages that can lower ``lowest``."""
+    token = _LOWEST_FARE_ONLY.set(lowest)
+    try:
+        yield
+    finally:
+        _LOWEST_FARE_ONLY.reset(token)
+
+
+def _fare_bound(trips: Sequence[Trip]) -> Optional[LowestFareBound]:
+    lowest = _LOWEST_FARE_ONLY.get()
+    if lowest is None:
+        return None
+    return LowestFareBound(lambda index, packages: lowest(trips[index], packages))
+
+
 def _listed_fare(card: RawFlightCard) -> float:
     """The outbound card's fare as a lower bound. An unpriced card bounds nothing."""
     return parse_price(card.price) or 0.0
@@ -104,12 +143,12 @@ class _DayReturns:
         self.slots: list[Any] = [None] * len(outbounds)
         self.sent = False
 
-    def first_wave(self) -> list[int]:
+    def first_wave(self, *, by_stops: bool = True) -> list[int]:
         """The cheapest nonstop and the cheapest connecting outbounds, with fare ties."""
         cheapest: dict[bool, float] = {}
         wanted = []
         for slot, card in enumerate(self.outbounds):
-            nonstop = parse_stops_count(card.legs[0].stops) == 0
+            nonstop = by_stops and parse_stops_count(card.legs[0].stops) == 0
             listed = _listed_fare(card)
             if listed <= cheapest.setdefault(nonstop, listed):
                 wanted.append(slot)
@@ -199,24 +238,8 @@ def _batch_block_provenance(responses: Sequence[SweepHttpResponse]) -> list[Swee
     ]
 
 
-class _SyncPage(GoogleFlightsMarkupError):
-    """An intermediate Google page, with no flight context to verify."""
-
-
-def _is_sync_page(response: SweepHttpResponse) -> bool:
-    url = urlsplit(response.url)
-    return (
-        response.status == 200
-        and url.path == "/sgsync"
-        and (url.hostname == "google.com" or (url.hostname or "").endswith(".google.com"))
-        and not response.blocked
-        and not response.rate_limited
-        and not response.deadline
-    )
-
-
 def _response_retriable(response: SweepHttpResponse) -> bool:
-    """Once-retry, matching ``_read_page_retry``: transport failures, sync pages and HTTP 5xx.
+    """Once-retry, matching ``_read_page_retry``: transport failures and HTTP 5xx only.
 
     A transport failure is retriable even when this page was not sent: the
     client stopped the rest of the batch after the first one raised.
@@ -227,7 +250,7 @@ def _response_retriable(response: SweepHttpResponse) -> bool:
         return True
     if response.stopped or not response.request_sent:
         return False
-    return response.status >= 500 or _is_sync_page(response)
+    return response.status >= 500
 
 
 EXPLORE_URL = "https://www.google.com/travel/explore"
@@ -517,6 +540,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         self.partial_error: BaseException | None = None
         self.scope_bound = False
         self._listed_fares_hold = True
+        self._skipped: dict[Trip, tuple[tuple[RawFlightCard, ...], _DayReturns]] = {}
         self._query_meta: dict[Trip, tuple[BaseException | None, bool]] = {}
         self._price_insights: dict[Trip, tuple[PriceInsight | None, str | None]] = {}
         self._card_pages: dict[int, dict[str, tuple[int, int]]] = {}
@@ -604,14 +628,17 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             ):
                 self._stopped_error = exc
             raise
-        if _is_sync_page(response):
-            raise _SyncPage(
-                "Google returned an intermediate sync page. Flight results did not load."
-            )
         html = response.text
         with shared_page_tree(html):
-            # Provider error frames have no controls. Classify them before checking
-            # currency, but never accept cards without the requested context.
+            # Provider error frames and blank forms carry no results. Classify them before
+            # checking currency, but never accept cards without the requested context.
+            if is_blank_route_form(html):
+                error = GoogleFlightsBlocked(
+                    BLANK_ROUTE_MESSAGE, diagnostics=response_diagnostics(response, url)
+                )
+                if self._stopped_error is None:
+                    self._stopped_error = error
+                raise error
             if trip is not None and ds1_error_frame_status(html) is None:
                 self._verify_context(html, trip)
             try:
@@ -667,15 +694,6 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 self._verify_carrier_filters(html, (), trip)
                 raise NoFlightsFound() from exc
             except CompactParseMiss as exc:
-                root = page_tree(html)
-                airports = [
-                    root.css_first(f'input[aria-label^="Where {side}?"]') for side in ("from", "to")
-                ]
-                if all(n is not None and n.attributes.get("value") == "" for n in airports):
-                    raise GoogleFlightsMarkupError(
-                        "Google returned a form with both airports blank. "
-                        "The route did not load. Availability is unknown."
-                    ) from exc
                 raise GoogleFlightsMarkupError(str(exc)) from exc
             if capture_insight and trip is not None:
                 # A bad insight slot must not fail the search that already parsed.
@@ -832,8 +850,22 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         client = self._round_trip_batch_client()
         if client is None:
             return self._round_trip_packages(trip, matched, self._read_selected_return)
-        slots, _halt, _client = self._return_slots(client, trip, matched)
-        return self._round_trip_packages(trip, matched, _cached_return_reader(slots))
+        if (bound := _fare_bound([trip])) is not None:
+            results: list = [None]
+            self._read_needed_returns(client, [trip], {0: matched}, results, bound)
+            if isinstance(results[0], BaseException):
+                raise results[0]
+            return results[0]
+        slots, halt, _client = self._return_slots(client, trip, matched)
+        try:
+            packages = self._round_trip_packages(trip, matched, _cached_return_reader(slots))
+        except Exception:
+            if halt is not None and halt.status == 429:
+                raise halt from None
+            raise
+        if halt is not None and halt.status == 429:
+            self._query_meta[trip] = (halt, True)
+        return packages
 
     def _read_selected_return(
         self, trip: RoundTrip, outbound: RawFlightCard
@@ -863,7 +895,9 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 self.partial_error = SearchDeadline()
                 break
             except Exception as exc:
-                self.partial_error = exc
+                # An empty return page must not hide an earlier failure.
+                if self.partial_error is None or not isinstance(exc, NoFlightsFound):
+                    self.partial_error = exc
                 if isinstance(exc, GoogleFlightsBlocked):
                     break
         if not complete:
@@ -925,8 +959,6 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
     ) -> tuple[RawFlightCard, ...]:
         try:
             return self._read_page(trip, outbound)
-        except _SyncPage:
-            pass
         except SweepTransportError:
             self.reset()
         except GoogleFlightsBlocked as exc:
@@ -1030,7 +1062,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
     def _fetch_many_round_trips(self, client, trips: Sequence[RoundTrip]):
         results: list = [None] * len(trips)
         try:
-            self._fill_round_trip_batch(client, trips, results, None)
+            self._fill_round_trip_batch(client, trips, results, None, _fare_bound(trips))
         except Exception as exc:
             # Answers already set stand. A trip without one carries the failure: a raise here
             # would make the caller re-run the batch and send the answered trips again.
@@ -1055,6 +1087,23 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             self._serial_round_trip_window(trips, on_day)
             return
         self._fill_round_trip_batch(client, trips, [None] * len(trips), on_day, can_change)
+
+    def complete_round_trip(self, trip: RoundTrip) -> object:
+        """Read the return pages a bounded window skipped for ``trip``; every package, or None."""
+        skipped = self._skipped.pop(trip, None)
+        if skipped is None:
+            return None
+        board, day = skipped
+        results: list = [None]
+        try:
+            client = self._ensure_client()
+        except GoogleFlightsBlocked as exc:
+            for slot, outcome in enumerate(day.slots):
+                if outcome is None:
+                    day.slots[slot] = exc
+            client = None
+        self._read_needed_returns(client, [trip], {0: board}, results, None, {0: day})
+        return results[0]
 
     def _serial_round_trip_window(self, trips: Sequence[RoundTrip], on_day) -> None:
         for index, trip in enumerate(trips):
@@ -1203,7 +1252,8 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         trips: Sequence[RoundTrip],
         boards: Mapping[int, tuple[RawFlightCard, ...]],
         results: list,
-        can_change: CanChange,
+        can_change: CanChange | None,
+        resume: dict[int, _DayReturns] | None = None,
     ):
         """Read return pages for several days together, cheapest listed fare first.
 
@@ -1212,14 +1262,17 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         outbounds; the second reads whatever ``can_change`` still wants. Every page read
         checks the listed fare. One package below it turns the skipping off for this source.
         """
-        days = {index: _DayReturns(_ranked_outbounds(board)) for index, board in boards.items()}
+        days = resume or {
+            index: _DayReturns(_ranked_outbounds(board)) for index, board in boards.items()
+        }
+        by_stops = not isinstance(can_change, LowestFareBound)
         halt: GoogleFlightsBlocked | None = None
         stop: Exception | None = None
-        for first_wave in (True, False):
+        for first_wave in (False,) if resume else (True, False):
             jobs: list[tuple[int, int, str]] = []
             for index, day in days.items():
                 if first_wave:
-                    wanted = day.first_wave()
+                    wanted = day.first_wave(by_stops=by_stops)
                 else:
                     packages = day.packages(trips[index])
                     wanted = [
@@ -1227,7 +1280,8 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                         for slot, card in enumerate(day.outbounds)
                         if day.slots[slot] is None
                         and (
-                            not self._listed_fares_hold
+                            can_change is None
+                            or not self._listed_fares_hold
                             or can_change(index, packages, card, _listed_fare(card))
                         )
                     ]
@@ -1272,6 +1326,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 if fares and min(fares) < _listed_fare(day.outbounds[slot]):
                     self._listed_fares_hold = False
         for index, day in days.items():
+            self._skipped.pop(trips[index], None)
             if halt is not None and not day.sent:
                 results[index] = self._stopped_after_outbound(halt)
                 continue
@@ -1283,6 +1338,11 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             except Exception as exc:
                 limited = halt is not None and halt.status == 429
                 results[index] = halt if limited and isinstance(exc, GoogleFlightsBlocked) else exc
+            else:
+                if halt is not None and halt.status == 429 and halt in day.slots:
+                    self._query_meta[trips[index]] = (halt, True)
+                if can_change is not None and None in day.slots:
+                    self._skipped[trips[index]] = (boards[index], day)
         return halt, client
 
     def _return_slots(self, client, trip: RoundTrip, matched: Sequence[RawFlightCard]):

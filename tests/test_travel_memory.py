@@ -6,6 +6,15 @@ from unittest.mock import patch
 
 from test_history import DEPART, T0, _flight_report, _hotel_report, _State
 from viajante import evidence, history, travel_memory, watch
+from viajante.control import cut_by_deadline
+from viajante.models import (
+    NearbyDatePrice,
+    NearbyDates,
+    QueryFailure,
+    RoundTrip,
+    SearchError,
+    SearchErrorCode,
+)
 
 PARAMS = {"routes": [f"JFK-LHR:{DEPART}"], "currency": "USD"}
 
@@ -65,6 +74,30 @@ class MemoryTests(_State):
         self.save(remember_hours=1)
         self.assertTrue(watch.remove_watch("holiday"))
         self.assertEqual(watch.get_travel_memory_tool("holiday")["state"], "missing")
+
+    def test_bounded_round_trip_is_remembered_unless_something_was_missed(self):
+        back = DEPART + timedelta(days=7)
+        report = _flight_report(300)
+        row = replace(report.queries[0], query=RoundTrip("JFK", "LHR", DEPART, back))
+        row = replace(row, scope_bound=True)
+        bounded = replace(report, queries=(row,), coverage=None)
+        params = {"routes": [f"JFK-LHR:{DEPART}:{back}"], "trip": "rt", "currency": "USD"}
+        result = self.shop(bounded, kind="flight", params=params, remember_hours=6)
+        self.assertEqual(result["completeness"], "partial")
+        self.assertTrue(result["remembered"], result)
+
+        drift = SearchError(SearchErrorCode.MARKUP_DRIFT, "page did not load")
+        other = RoundTrip("JFK", "CDG", DEPART, back)
+        unloaded = NearbyDates(1, DEPART, (NearbyDatePrice(DEPART, 0, status="empty"),))
+        for missed in (
+            cut_by_deadline(bounded),
+            replace(bounded, queries=(replace(row, page_errors=(drift,)),), coverage=None),
+            replace(bounded, queries=(row, QueryFailure(other, drift)), coverage=None),
+            replace(bounded, queries=(replace(row, nearby_dates=unloaded),), coverage=None),
+        ):
+            result = self.shop(missed, remember_hours=6)
+            self.assertFalse(result["remembered"])
+            self.assertEqual(result["memory_error"], "snapshot_ineligible")
 
     def test_hotel_total_and_cancellation_without_links_or_selections(self):
         report = _hotel_report(220)

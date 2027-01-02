@@ -7,6 +7,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
+from viajante.envelope import stamp_search
 from viajante.storage import UnreadableStateError
 
 MAX_HOURS = 168
@@ -26,6 +27,7 @@ _SEGMENT = (
     "flight_number",
     "carrier",
 )
+_BOUNDED = ("bounded_outbound_board", "bounded_multi_city_leaders")
 _PROOF = ("evidence_id", "source", "currency", "retrieved_at", "fetch_backend")
 
 
@@ -50,18 +52,27 @@ def _quote(offer: dict, kind: str) -> dict:
     return value
 
 
+def _finished(payload: Mapping[str, Any]) -> bool:
+    """True when nothing failed or went unloaded. A round trip or multi-city search reads a
+    bounded set of candidates by design, so that bound alone does not disqualify it."""
+    if payload.get("completeness") == "complete":
+        return True
+    coverage = payload.get("coverage") or {}
+    if payload.get("completeness") != "partial" or coverage.get("stopping_reason") not in _BOUNDED:
+        return False
+    rows = [{**row, "scope_bound": False} for row in payload.get("queries", ())]
+    unbounded = stamp_search({"coverage": coverage, "queries": rows})
+    return unbounded["status"] == "ok" and unbounded["completeness"] == "complete"
+
+
 def from_watch(
     kind: str,
     payload: Mapping[str, Any],
     hours: int,
     observations: list[dict],
 ) -> Optional[dict]:
-    """Only keep complete fresh shops whose priced rows actually reached the log."""
-    if (
-        not observations
-        or payload.get("status") != "ok"
-        or payload.get("completeness") != "complete"
-    ):
+    """Only keep finished fresh shops whose priced rows actually reached the log."""
+    if not observations or payload.get("status") != "ok" or not _finished(payload):
         return None
     if payload.get("cached") or not payload.get("observed_at"):
         return None

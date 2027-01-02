@@ -193,6 +193,12 @@ def run_deals(args: argparse.Namespace) -> int:
     if result["status"] not in {"ok", "no_results"} or result["error_code"] == "blocked":
         note = result["empty_note"] or result["completeness_note"]
         print(f"{result['status']}: {note}", file=sys.stderr)
+    else:
+        for source in result["coverage"]["sources"]:
+            if source["status"] == "error":
+                error = source.get("error") or source["errors"][-1]["error"]
+                name = source.get("feed") or source["origin"]
+                print(f"{source['source']} {name} failed: {error['message']}", file=sys.stderr)
     if "error" in result["seen_state"]:
         print(f"error: {result['seen_state']['error']}", file=sys.stderr)
     if quiet and not result["new_deals"]:

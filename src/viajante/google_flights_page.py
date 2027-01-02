@@ -212,6 +212,24 @@ def ds1_error_frame_status(html: str) -> Optional[int]:
     return error_frame_status(data)
 
 
+def is_blank_route_form(html: str) -> bool:
+    """True when Google dropped both airports and rendered its search form instead.
+
+    That page's ``ds:1`` holds two slots and no itinerary groups. Google serves it to
+    shared cloud IPs for routes that return results from a home connection.
+    """
+    if "Where from?" not in html:
+        return False
+    try:
+        if len(extract_ds1_data(html)) != 2:
+            return False
+    except CompactParseMiss:
+        return False
+    root = page_tree(html)
+    airports = [root.css_first(f'input[aria-label^="Where {side}?"]') for side in ("from", "to")]
+    return all(node is not None and node.attributes.get("value") == "" for node in airports)
+
+
 def _current_level_label(html: str) -> Optional[str]:
     """English "Prices are currently …" heading. ``""`` when several disagree."""
     root = page_tree(html)

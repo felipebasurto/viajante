@@ -15,7 +15,9 @@ from unittest.mock import patch
 
 from viajante import evidence, mcp_handlers
 from viajante.cli import main
-from viajante.google_flights import note_rate_limited
+from viajante.flights import search_flights
+from viajante.google_flights import GoogleFlightsBlocked, RawFlightCard, note_rate_limited
+from viajante.google_flights_public import PublicGoogleFlightsHttpSource
 from viajante.models import (
     FlightOffer,
     FlightQuery,
@@ -906,6 +908,103 @@ class IncompleteJourneyTests(unittest.TestCase):
             _previous(OUTBOUND), search=_Stub(_report(_offer(500.0, (OUTBOUND,))))
         )
         self.assertFalse(any("unique at its cheapest" in note for note in one_way["notes"]))
+
+
+def _card(segment: RawSegment, price: int) -> RawFlightCard:
+    leg = RawJourneyLeg(segment.departure, segment.arrival, "7 hr", "Nonstop", (segment,))
+    return RawFlightCard(
+        "British Airways",
+        segment.departure,
+        segment.arrival,
+        "7 hr",
+        "Nonstop",
+        f"${price}",
+        flight_numbers=(segment.flight_number,),
+        legs=(leg,),
+    )
+
+
+def _public_round_trip(outbounds, returns):
+    """The real search over a public source whose pages are canned."""
+    source = PublicGoogleFlightsHttpSource(currency="USD", client=object())
+
+    def read(_trip, selected=None):
+        if selected is None:
+            return tuple(outbounds)
+        answer = returns[selected.segments[0].flight_number]
+        if isinstance(answer, Exception):
+            raise answer
+        return tuple(answer)
+
+    def search(trips, **kwargs):
+        with (
+            patch("viajante.flights.GoogleFlightsHttpSource", return_value=source),
+            patch.object(source, "_read_page", side_effect=read),
+        ):
+            return search_flights(trips, **kwargs)
+
+    return search
+
+
+class PartialPageTests(unittest.TestCase):
+    def _partial(self, *errors: SearchError, offer: FlightOffer | None = None) -> SearchReport:
+        other = _segment("JFK", "LHR", "19:40", "07:40", "BA999")
+        report = _report(offer or _offer(450.0, (other,)))
+        return replace(report, queries=(replace(report.queries[0], page_errors=errors),))
+
+    def test_a_failed_page_without_a_match_is_check_failed_with_the_worst_error(self) -> None:
+        unparsed = SearchError(SearchErrorCode.CARDS_UNPARSED, "1 of 2 cards parsed")
+        cut = SearchError(SearchErrorCode.DEADLINE, "cut", timeout=True)
+        blocked = SearchError(SearchErrorCode.BLOCKED, "paused")
+        limited = SearchError(
+            SearchErrorCode.BLOCKED, "429", rate_limited=True, retry_until=time.time() + 90
+        )
+        for errors, reason, status in (
+            ((unparsed,), "cards_unparsed", "failed"),
+            ((unparsed, cut), "deadline", "timeout"),
+            ((cut, blocked, unparsed), "blocked", "blocked"),
+            ((unparsed, blocked, limited), "rate_limited", "rate_limited"),
+        ):
+            with (
+                self.subTest(reason),
+                patch("viajante.recheck.search_flights", _Stub(self._partial(*errors))),
+            ):
+                result = mcp_handlers.recheck_offer_tool(_previous(OUTBOUND), allow_substitute=True)
+                self.assertEqual((result["outcome"], result["reason"]), ("check_failed", reason))
+                self.assertFalse(result["check_completed"])
+                self.assertEqual((result["status"], result["empty_reason"]), (status, "not_loaded"))
+                self.assertEqual(result["error_code"], result["error"]["code"])
+                self.assertEqual(result["retry_after"] is not None, reason == "rate_limited")
+
+    def test_a_match_or_an_empty_page_still_completes(self) -> None:
+        limited = SearchError(SearchErrorCode.BLOCKED, "429", rate_limited=True)
+        found = self._partial(limited, offer=_offer(500.0, (OUTBOUND,)))
+        self.assertEqual(
+            recheck_offer(_previous(OUTBOUND), search=_Stub(found))["outcome"], "same_price"
+        )
+        empty = self._partial(SearchError(SearchErrorCode.NO_RESULTS, "none"))
+        self.assertEqual(
+            recheck_offer(_previous(OUTBOUND), search=_Stub(empty))["outcome"], "not_found"
+        )
+
+    def test_a_rate_limited_return_page_is_not_gone(self) -> None:
+        other = _segment("JFK", "LHR", "08:00", "20:00", "BA112")
+        search = _public_round_trip(
+            [_card(other, 500), _card(OUTBOUND, 900)],
+            {"BA112": [_card(BACK, 500)], "BA178": GoogleFlightsBlocked("429", status=429)},
+        )
+        result = recheck_offer(_round_trip_previous(), search=search)
+        self.assertEqual((result["outcome"], result["reason"]), ("check_failed", "rate_limited"))
+
+    def test_every_fetched_package_is_compared(self) -> None:
+        returns = [
+            _card(_segment("LHR", "JFK", "12:00", "15:00", f"BA{300 + i}", day=RETURN_DAY), 500 + i)
+            for i in range(30)
+        ]
+        search = _public_round_trip([_card(OUTBOUND, 500)], {"BA178": [*returns, _card(BACK, 900)]})
+        result = recheck_offer(_round_trip_previous(), search=search)
+        self.assertEqual((result["outcome"], result["offers_compared"]), ("same_price", 31))
+        self.assertNotIn("offers_truncated", result)
 
 
 class MalformedInputTests(unittest.TestCase):

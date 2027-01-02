@@ -261,8 +261,12 @@ class QueryEncodingTests(unittest.TestCase):
             trip_kind=2,
         )
         packed = base64.b64decode(encoded)
-        # Field 8 packed enums: adult=1, child=2, infant in seat=3, infant on lap=4.
+        # Field 8 packed enums: adult=1, child=2, infant on lap=3, infant in seat=4.
         self.assertIn(b"\x42\x05\x01\x01\x02\x03\x04", packed)
+        for kind, code in (("infants_on_lap", 3), ("infants_in_seat", 4)):
+            query = FlightQuery("JFK", "LHR", date(2026, 12, 4), **{kind: 1})
+            fields = _proto_fields(base64.b64decode(encode_tfs(query)))
+            self.assertIn((8, bytes([1, code])), fields)
         two_adults = base64.b64decode(GOLDEN_TFS_TWO_ADULTS)
         self.assertIn(b"\x42\x02\x01\x01", two_adults)
         self.assertNotIn(b"\x02\x03\x04", two_adults)

@@ -9,7 +9,7 @@ from viajante.flight_filters import OfferFilters
 from viajante.models import FlightQuery, RawJourneyLeg
 from viajante.models_split import SplitItinerary, SplitPart
 from viajante.split import _rank, search_split_tickets
-from viajante.split_filters import SplitFilters, passes
+from viajante.split_filters import SplitFilters, passes, search_bounds
 
 # The hub table: JFK-LAX 08:00-11:30, a 3.5 h connection at LAX, LAX-NRT 15:00-23:00. Every
 # fixture ticket is 5 h long (the helper fixes duration_hours).
@@ -46,6 +46,18 @@ class HubFilterTests(unittest.TestCase):
     def test_arrive_before_reads_the_last_arrival(self) -> None:
         self.assertEqual(_kept(SplitFilters(OfferFilters(arrive_before=23 * 60 + 30))), 1)
         self.assertEqual(_kept(SplitFilters(OfferFilters(arrive_before=22 * 60))), 0)
+
+    def test_depart_before_and_arrive_after_read_the_journey_ends(self) -> None:
+        self.assertEqual(_kept(SplitFilters(OfferFilters(depart_before=9 * 60))), 1)
+        self.assertEqual(_kept(SplitFilters(OfferFilters(depart_before=7 * 60))), 0)
+        self.assertEqual(_kept(SplitFilters(OfferFilters(arrive_after=22 * 60))), 1)
+        self.assertEqual(_kept(SplitFilters(OfferFilters(arrive_after=23 * 60 + 30))), 0)
+        both = SplitFilters(OfferFilters(depart_before=540, arrive_after=1320))
+        self.assertEqual(search_bounds(both, end="first"), {"depart_before": 540})
+        self.assertEqual(search_bounds(both, end="last"), {"arrive_after": 1320})
+        self.assertEqual(
+            search_bounds(both, end="journey"), {"depart_before": 540, "arrive_after": 1320}
+        )
 
     def test_max_duration_applies_to_each_ticket(self) -> None:
         # Each fixture ticket is 5 h: a 4.5 h cap drops the pair and a 5 h cap keeps it.
@@ -147,6 +159,7 @@ class PassesDirectTests(unittest.TestCase):
         broken = replace(itinerary, parts=(first, itinerary.parts[1]))
         self.assertTrue(passes(itinerary, SplitFilters()))
         self.assertFalse(passes(broken, SplitFilters(OfferFilters(depart_after=0))))
+        self.assertFalse(passes(broken, SplitFilters(OfferFilters(depart_before=1439))))
         self.assertFalse(passes(broken, SplitFilters(OfferFilters(depart_window=(0, 1439)))))
 
     def test_connection_filters_drop_every_mixed_pair(self) -> None:

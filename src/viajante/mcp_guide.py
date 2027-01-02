@@ -334,9 +334,10 @@ Do not brute-force a date matrix. search_flights nearby_days (default 0, off)
 adds nearby_dates to that search: the cheapest owned fare per day for ±N around
 the requested date, delta against that date, and cheapest true on the lowest
 priced day. Round trips shift outbound and return together and keep the trip
-length. The grid is one batched public date-calendar window per one-way or
-round-trip query. Multi-city queries omit it. It does not change offers. An
+length. Each one-way or round-trip query gets a grid, and one search batches their
+public date-calendar days together. Multi-city queries omit it. It does not change offers. An
 unpriced cell carries empty_reason or an error; it is not "no flights".
+A cell that loaded only in part carries page_errors.
 search_explore is dest triage from an origin.
 search_dates uses bounded per-day public-page GETs and has no fetch parameter. A long
 round-trip window should pass deadline_seconds so finished days return early and the
@@ -360,7 +361,8 @@ with the code lists its members. A metro code is never inferred from an airport
 or a city. search_explore accepts the same table as an origin: one catalog per
 member airport, sequential, stopped when a search is rate_limited. Destinations
 are merged; the cheapest fare is kept and origin_airport is the airport it came
-from. top above 30 is clamped to 30 and named in warnings. A month window still
+from. top above 30 is clamped to 30 and named in warnings, as is a skipped destination
+missing from the airport catalogue. A month window still
 shops one date; an empty shop that day is not_loaded for that shopped_date,
 not no_results and not provider_empty for the month.
 search_hidden_city is Skiplagged, not Google. After a named-route
@@ -444,7 +446,8 @@ check_failed, and substituted only with allow_substitute. multiple_matches picks
 gives no price verdict. incomplete_identity sent nothing: the offer lacks flight numbers,
 airports or clocks (`missing` names them); allow_loose_match opts in to carrier plus times and
 labels the result loose_match. check_failed (check_completed false: blocked, rate limited,
-incomplete offers, any provider error) means the check did not run to an answer, not that the
+incomplete offers, any provider error, or a partly failed search with no match) means the
+check did not run to an answer, not that the
 offer is gone; do not retry a rate limit. A closest_candidate on a not_found is a different
 itinerary, for information only. Pass the offer's own currency; a different one is refused.
 The envelope reads: a found itinerary is ok; not_found is no_results only for provider_empty or
@@ -510,7 +513,8 @@ the newest observation to its predecessor. prior_low compares to the lowest earl
 The comparison uses the full retained series before limit. Zero requires a strict drop.
 
 watch_price remember_hours (1-168) opts this run into a single historical snapshot per watch
-after a complete fresh search and successful recording. Check remembered. get_travel_memory()
+after a complete fresh search and successful recording. A round trip or multi-city search
+whose only limit is its bounded candidate set qualifies. Check remembered. get_travel_memory()
 lists unexpired snapshots and get_travel_memory(name) reads one locally. Check observed_at
 and expires_at even after a failed refresh. These quotes never prove current availability.
 Expiry hides quotes immediately. A later watch-file write prunes them. Removing or replacing

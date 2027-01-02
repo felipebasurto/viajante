@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +27,7 @@ from viajante.history import ENV_RECORD
 from viajante.models import (
     ExploreDestination,
     ExploreReport,
+    FlightQuery,
     PriceInsight,
     QueryFailure,
     QuerySuccess,
@@ -209,6 +211,23 @@ class DealTests(unittest.TestCase):
         self.assertEqual((len(self.explores), self.checked), (1, []))
         self.assertEqual((result["status"], result["empty_reason"]), ("rate_limited", "not_loaded"))
 
+    def test_a_block_without_a_cooldown_sends_no_check(self) -> None:
+        paused = QueryFailure(
+            FlightQuery("JFK", "CDG", START), SearchError(SearchErrorCode.BLOCKED, "paused")
+        )
+
+        def explore(*args, **kwargs) -> ExploreReport:
+            return replace(self._explore(*args, **kwargs), pricing_errors=(paused,))
+
+        with patch("viajante.deals.search_explore", explore):
+            result = self.run_deals(origins=["JFK", "BOS"], currency="USD")
+        self.assertEqual((len(self.explores), self.checked), (1, []))
+        self.assertEqual((result["status"], result["empty_reason"]), ("blocked", "not_loaded"))
+        coverage = result["coverage"]
+        self.assertEqual(coverage["sources"][1]["reason"], "blocked")
+        self.assertEqual({row["reason"] for row in coverage["unsearched"]}, {"blocked"})
+        self.assertTrue(self.explores[0]["stop_on_block"])
+
     def test_the_budget_covers_pricing_and_checks(self) -> None:
         self.run_deals(query_budget=5)
         self.assertEqual(self.explores[0]["top"], 2)
@@ -361,6 +380,25 @@ class DealTests(unittest.TestCase):
         code, out, err = cli("--quiet-when-empty")
         self.assertEqual((code, out), (0, ""))
         self.assertTrue(err.startswith("ok: "))
+
+    def test_cli_names_a_source_that_failed_while_the_rest_answered(self) -> None:
+        def cli() -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            argv = ["deals", "--origin", "JFK", "--rss", FEED, "--since-last"]
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main([*argv, "--quiet-when-empty", "--json"])
+            return code, out.getvalue(), err.getvalue()
+
+        with patch("viajante.deals.fetch_feed", side_effect=FeedError("HTTP 500")):
+            cli()
+            code, out, err = cli()
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("HTTP 500", err)
+        self.assertNotIn("secret", err)
+        feed = b"<rss><channel><item><title>JFK-LHR</title></item></channel></rss>"
+        self.explore_error = SearchError(SearchErrorCode.MARKUP_DRIFT, "catalog unreadable")
+        with patch("viajante.deals.fetch_feed", return_value=feed):
+            self.assertEqual(cli(), (0, "", "explore JFK failed: catalog unreadable\n"))
 
 
 if __name__ == "__main__":

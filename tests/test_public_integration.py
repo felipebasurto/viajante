@@ -18,6 +18,7 @@ from viajante.google_capabilities import GoogleFlightsUnsupported, validate_capa
 from viajante.google_flights import (
     ChromeSweepClient,
     GoogleFlightsBlocked,
+    NoFlightsFound,
     SweepHttpResponse,
     SweepPost,
 )
@@ -329,6 +330,30 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
         self.assertEqual(len(offers), 1)
         partial_error, _ = source.metadata_for(query)
         self.assertIsInstance(partial_error, GoogleFlightsMarkupError)
+
+    def test_a_lesser_follow_up_error_does_not_hide_a_worse_one(self) -> None:
+        query = RoundTrip("HAN", "SIN", OUT, BACK, adults=2, max_stops=0)
+        outs = tuple(
+            _card("HAN", "SIN", OUT, f"{8 + n:02d}:00", f"TA10{n}", f"€{100 + n}") for n in range(3)
+        )
+        returned = (_card("SIN", "HAN", BACK, "09:00", "TA202", "€340"),)
+        drift = GoogleFlightsMarkupError("unreadable return page")
+        limited = GoogleFlightsBlocked("Google Flights HTTP 429", status=429)
+        for slots, worst in (
+            ([returned, drift, NoFlightsFound()], drift),
+            ([returned, GoogleFlightsBlocked("HTTP 403", status=403), limited], limited),
+        ):
+            source = PublicGoogleFlightsHttpSource(currency="EUR", client=Mock())
+            with (
+                patch.object(source, "_read_page", return_value=outs),
+                patch.object(
+                    source,
+                    "_return_slots",
+                    return_value=(slots, limited if worst is limited else None, None),
+                ),
+            ):
+                self.assertEqual(len(source.fetch(query)), 1)
+            self.assertIs(source.metadata_for(query)[0], worst)
 
     def test_missing_or_mismatched_selected_echo_never_proves_a_package(self) -> None:
         query = RoundTrip("HAN", "SIN", OUT, BACK, adults=2, max_stops=0)

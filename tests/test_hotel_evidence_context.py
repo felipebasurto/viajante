@@ -203,6 +203,13 @@ class HotelRadiusRegressions(unittest.TestCase):
             )
         self.assertEqual(search.call_args.kwargs["near"], (0, 0))
         self.assertEqual(search.call_args.kwargs["max_distance_km"], 4)
+        argv = ["hotels", "Sydney", start.isoformat(), end.isoformat(), "--currency", "AUD"]
+        with (
+            patch("viajante.cli.search_hotels", return_value=report) as search,
+            patch("viajante.cli._print_hotel_report"),
+        ):
+            self.assertEqual(main([*argv, "--near", "-33.87,151.21"]), 0)
+        self.assertEqual(search.call_args.kwargs["near"], (-33.87, 151.21))
         with patch("viajante.mcp_handlers.search_hotels", return_value=report) as search:
             search_hotels_tool(
                 "Synthetic MCP place",

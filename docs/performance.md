@@ -1,5 +1,38 @@
 # MCP workload measurements
 
+## Fewer requests and waves, 2027-01-02
+
+These counts compare `aa17c6d` with the scheduling changes below. An offline
+stand-in for Google decoded each request and served generated results pages to
+the real parser. A wave is one round of up to eight concurrent requests. Google
+spends about 0.9 s on a page, so waves approximate waiting time. Round-trip rows
+average five generated sets of boards in which each outbound is listed at its
+cheapest package. Every row returned the same fares, flights and grid cells on
+both versions. The stand-in is not in the repository;
+`tests/test_calendar_bounds.py` and `tests/test_nearby_dates.py` pin the behavior.
+
+| Workload | Requests | Waves |
+| --- | ---: | ---: |
+| `deals`, 7 nights | 100 → 32 | 14 → 6.8 |
+| `deals`, 7 nights over 3 days | 140 → 38 | 18 → 6.2 |
+| `flex` ±7 days, round trip | 135 → 71 | 17 → 10.8 |
+| `flex` ±1 day, round trip | 27 → 18 | 4 → 3.8 |
+| `nearby_days=3`, round trip | 34 → 22 | 6.6 → 4 |
+| Same, nonstop board only | 63 → 21 | 10 → 4 |
+| Four destinations, `nearby_days=1` | 12 → 12 | 5 → 2 |
+| NYC-LON, `nearby_days=1` | 54 → 54 | 21 → 8 |
+| Seven consecutive days, `nearby_days=3`, two empty days | 23 → 15 | 13 → 3 |
+| `dates` over 3 days with `--nearby` | 30 → 30 | 10 → 4 |
+
+For the one-way grids the remaining waves equal the number of requests divided
+by eight, rounded up, for the search and again for its grids. How much a round
+trip saves depends on its fares.
+
+Feed matching used to rescan the text before every "to". It now finds the home
+airports once. On generated feeds, median process CPU fell from 16 ms to 1.1 ms
+for 20 short items and from 2.6 s to 11 ms for 50 items of 2.2 KB. When every
+item names the home city, the larger feed takes 31 ms instead of 1.5 s.
+
 ## Local footprint and startup, 2026-12-29
 
 These are two local snapshots of 1.9.0, immediately before and after the

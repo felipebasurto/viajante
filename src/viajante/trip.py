@@ -15,7 +15,7 @@ from viajante.control import controlled
 from viajante.flight_offers import FlightSort
 from viajante.flight_routes import metro_codes_in_label, overlay_trip_fields
 from viajante.flights import DEFAULT_TOP, search_flights
-from viajante.hotels import HotelSourceName, search_hotels
+from viajante.hotels import HotelSourceName, search_hotels, validate_hotel_search_args
 from viajante.models import (
     FETCH_LANGUAGE,
     HotelQuery,
@@ -51,13 +51,21 @@ def dates_overlap(
     return flight_start <= check_out and check_in <= flight_end
 
 
+def _itinerary_span(trips: Sequence[Trip]) -> tuple[date, date]:
+    """First to last flight date over every journey of a non-empty itinerary."""
+    spans = [trip_date_span(trip) for trip in trips]
+    return min(span[0] for span in spans), max(span[1] for span in spans)
+
+
+def _overlaps_itinerary(trips: Sequence[Trip], hotel: HotelQuery) -> bool:
+    return bool(trips) and dates_overlap(*_itinerary_span(trips), hotel.check_in, hotel.check_out)
+
+
 def stay_window_from_trips(trips: Sequence[Trip]) -> Optional[tuple[date, date]]:
     """Infer hotel check-in/out from owned flight dates. None if only one day."""
     if not trips:
         return None
-    spans = [trip_date_span(trip) for trip in trips]
-    start = min(span[0] for span in spans)
-    end = max(span[1] for span in spans)
+    start, end = _itinerary_span(trips)
     return (start, end) if start < end else None
 
 
@@ -97,15 +105,17 @@ def _owned_flight_fare(
     flights: SearchReport,
     hotel_queries: Sequence[HotelQuery],
 ) -> Optional[float]:
-    """Cheapest owned fare per dated journey. Nearby and metro alternatives share it."""
+    """Cheapest owned fare per dated journey. Nearby and metro alternatives share it.
+
+    Overlap is judged on the whole itinerary, so a stay that starts after an overnight
+    outbound still counts that outbound.
+    """
+    trips = [result.query for result in flights.queries]
+    if not any(_overlaps_itinerary(trips, hotel) for hotel in hotel_queries):
+        return None
     groups: dict[tuple[str, tuple[tuple[str, str, date], ...]], float] = {}
     seen: set[tuple[str, tuple[tuple[str, str, date], ...]]] = set()
     for result in flights.queries:
-        start, end = trip_date_span(result.query)
-        if not any(
-            dates_overlap(start, end, hotel.check_in, hotel.check_out) for hotel in hotel_queries
-        ):
-            continue
         key = _fare_group_key(result.query)
         seen.add(key)
         if not isinstance(result, QuerySuccess):
@@ -127,10 +137,7 @@ def _owned_hotel_stay(
 ) -> Optional[tuple[float, int]]:
     best: Optional[tuple[float, int]] = None
     for result in hotels.queries:
-        if not any(
-            dates_overlap(*trip_date_span(flight), result.query.check_in, result.query.check_out)
-            for flight in flight_queries
-        ):
+        if not _overlaps_itinerary(flight_queries, result.query):
             continue
         if not isinstance(result, HotelQuerySuccess) or not result.offers:
             continue
@@ -207,6 +214,7 @@ def search_trip(
             "hotel occupancy is adults-only. Use search_flights, then search_hotels."
         )
     currency = resolve_trips_currency(currency, trips)
+    validate_hotel_search_args((hotel_query,), top=top, source=hotel_source)
     flights = search_flights(
         overlay_trip_fields(
             trips,

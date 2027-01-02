@@ -115,8 +115,9 @@ For `--trip rt`, the page's displayed outbound amounts are selection references,
 not standalone fares. Viajante checks at most eight outbound candidates on
 selected return pages; only the provider's returned package total is reported.
 The report is scope-bound because additional outbound choices were not checked.
-Date calendars skip a return page when its listed fare is already above what the
-day's row keeps.
+Date calendars, `flex`, nearby-date grids and deals checks skip a return page when
+its listed fare is already above what the day's row keeps. `flex` then reads every
+remaining candidate of the day it chooses.
 
 Named `--max-stops 0` with a named positive `--min-layover` (or a `--via` that needs a layover) keeps both
 constraints and prints one note that they cannot both be met; neither is dropped and no one-stop is invented.
@@ -130,10 +131,12 @@ through N days after, `delta` against the requested date's fare, and `cheapest: 
 on the lowest priced day. A round trip moves the outbound and return dates by the
 same number of days, so the trip stays the same length. The prices come from the
 same public date calendar as `dates` and `flex`. Within one public search, overlapping
-grids share fully parsed, priced days for identical queries. Each grid batches only
-the missing days. The requested day's price uses the eligible fares before `--top`.
+grids share fully parsed, priced days for identical queries. The missing days of every
+grid in one search are fetched together, each distinct day once. The requested day's price uses the eligible fares before `--top`.
 Multi-city queries omit the grid. A day with no price is not "no flights"; read
-`empty_reason` or `error`. The grid does not change `offers`. `0` turns it off.
+`empty_reason` or `error`, and every `delta` is null when that day is the requested one.
+A day that loaded only in part carries `page_errors`, and the MCP envelope is `partial`.
+The grid does not change `offers`. `0` turns it off.
 
 Exclusions: a named origin or destination in an exclude list returns nothing, unless `--nearby` already owned a
 non-excluded airport in the same city. An unnamed side stays unset. Do not rewrite a route to a substitute airport.
@@ -289,7 +292,8 @@ shows `met`, `unmet`, or `unknown` per requirement. Unknown clocks, stop counts,
 bag counts, and durations cannot prove a requirement; they stay `unknown` and are
 called out in `tradeoffs`. Any unproven requirement is named when relaxed. Other filters
 (`--price-cap`, airlines, `--via`, overnight, layover bounds) are never relaxed,
-and round-trip and multi-city packages are not relaxed at all. A relaxed pick
+and round-trip and multi-city packages are not relaxed at all. On those packages,
+stop, clock, and duration requirements are checked on every journey. A relaxed pick
 may fail a filter that emptied `offers`, so read `relaxed_requirements` before
 presenting it as a match. Over MCP, a query with `empty_reason` `filtered_out`
 (envelope status `no_results` when every query is `filtered_out`) that still has
@@ -306,6 +310,7 @@ says what was not listed. A free third slot is an `alternative`. Each entry carr
 `evidence_id` and `google_flights_url`; the full `offer` is embedded only when the
 query's `offers` list does not include it (for example a relaxed pick). Offers with the
 same carrier, clocks, and stop count are one flight; the cheaper fare is kept.
+Packages must also match on each later journey's clocks, duration, and stops.
 Connections longer than three times the fastest nonstop (or the shortest known
 offer when no nonstop exists) are left out of the comparison and the `ranked`
 shortlist. `--sort price` retains those connections in the fare-ordered offers.
@@ -389,7 +394,8 @@ browser UA. Flight pages block images, media, and fonts; Booking.com blocks imag
 
 The named filters apply to split itineraries too, on evidence each itinerary owns.
 A hub split (one way, through a hub) is one journey: `--depart-window`,
-`--depart-after` and `--arrive-before` read its first departure and last arrival;
+`--depart-after`, `--depart-before`, `--arrive-before` and `--arrive-after` read its
+first departure and last arrival;
 `--max-duration` reads each ticket; `--min-layover`, `--max-layover`, `--via`,
 `--exclude-via`, `--no-overnight` and `--require-overnight` read the hub connection
 (`--via` and `--exclude-via` name hubs, as `--split-via` does); `--exclude-airports`
@@ -678,7 +684,9 @@ total excludes ranking buffers. Check the original offers with
 
 Use `dates` to compare departure dates across an inclusive window of up to
 31 days. Without `--nights`, it searches one-way fares. With `--nights`, each
-departure is priced as a round trip of that length.
+departure is priced as a round trip of that length. `dates`, `flex`, and
+`--nearby-days` filter round trips as `flights` does: clock bounds and
+`--max-duration` apply to each journey.
 
 ```bash
 viajante dates BOS-LHR --from 2027-04-01 --to 2027-04-30 --nights 7
@@ -694,7 +702,7 @@ viajante flex BOS-LHR --around 2027-04-12 --flex 3 --nights 7
 This checks April 9–15 with one public-page GET per day (up to 31), selects
 the cheapest returned date, and ranks that date's offers from the page it already
 fetched, unless a provider block stopped the search. Day failures
-remain attached to their rows; an unpriced or failed day is never treated as a
+remain attached to their rows, and the CLI says how many days did not load; an unpriced or failed day is never treated as a
 fare. `dates` and `flex` always use public-page GETs and never launch Playwright. For `flex`, `typical` is stamped at report level from the same window.
 
 `dates` uses the same explicit per-day GET fanout across its requested window,
@@ -720,7 +728,9 @@ rest of the owned table) runs that catalog once per member airport, in order,
 and merges destinations: the cheapest fare is kept and `origin_airport` names
 the airport. A rate limit stops the airports that have not run. `--nearby`
 with a metro code is an error. `--top` above 30 is clamped to 30 and named in
-`warnings`. Owned destinations are then
+`warnings`. A catalog destination missing from the airport catalogue is skipped
+and named there too; with no other destination the result is `not_loaded`.
+Owned destinations are then
 shopped over the public page as ordinary one-way searches on the start date
 only, even when `--month` names the rest of the month. An empty shop on
 that date is `not_loaded` with `shopped_date`. It is not `no_results` and not
@@ -797,7 +807,8 @@ viajante deals --since-last --quiet-when-empty --json
 
 With `--quiet-when-empty` there is no output when nothing is new, and the exit
 code is 0. If Google blocked any of it, or the search failed, one line goes to
-stderr, so a broken schedule does not look like a quiet one.
+stderr, so a broken schedule does not look like a quiet one. A feed or Explore
+search that failed while the rest went on is named on stderr too.
 
 ### Run it on a schedule
 
@@ -943,6 +954,7 @@ the flight fare and hotel stay, not a reservation or a quote for every trip
 expense. Trip searches support adult occupancy only.
 
 Each requested dated flight journey contributes its cheapest owned fare.
+Overlap compares the stay with the span from the first to the last flight date.
 Only nearby or metro airport alternatives for the same dated journey share a
 minimum;
 separate dates and different multi-city legs are not collapsed.
@@ -980,7 +992,7 @@ are returned but not recorded as owned evidence):
 | `incomplete_identity` | The offer lacks flight numbers, airports or clocks. `check_completed` is false, `missing` names the fields, and no search was sent (`checked_at` is null). Exit 2. |
 | `not_found` | A completed check found nothing. `reason` is `provider_empty`, `filtered` (Google returned offers but none passed the query's own constraints), or `not_among_offers`. A close alternative (a different flight number at similar times) is listed as `closest_candidate` with its `differences`, for information only. |
 | `substituted` | Only with `--allow-substitute` (MCP `allow_substitute`): no identical itinerary, but a close alternative between the same end airports (a shared flight number, or on every journey a first departure within 90 minutes of the original on the same marketing carrier). `differences` lists what provably differs; `null` is unknown. |
-| `check_failed` | The check did not run to an answer; this says nothing about whether the offer still exists. `check_completed` is false, with `reason` and `error`. `reason` is `blocked`, `rate_limited`, `markup_drift`, `rejected`, `fetch_failed`, `browser_unavailable`, `currency_mismatch`, or `incomplete_offers` (fresh round-trip or multi-city offers came back without every journey, because the follow-up search for the next journey failed or was ambiguous, and nothing matched). Do not retry a rate limit. |
+| `check_failed` | The check did not run to an answer; this says nothing about whether the offer still exists. `check_completed` is false, with `reason` and `error`. `reason` is `blocked`, `rate_limited`, `markup_drift`, `cards_unparsed`, `deadline`, `rejected`, `fetch_failed`, `browser_unavailable`, `currency_mismatch`, or `incomplete_offers` (fresh round-trip or multi-city offers came back without every journey, because the follow-up search for the next journey failed or was ambiguous, and nothing matched). When nothing matched and part of the search failed (`page_errors`), the most severe failure is reported, a rate limit first. Do not retry a rate limit. |
 
 Over MCP the result also carries the shared envelope (read it first). Found outcomes
 (`same_price`, `price_changed`, `substituted`, `multiple_matches`) are `ok` / `complete`.
@@ -1018,8 +1030,8 @@ note: each fresh outbound carries the one return that is unique at its cheapest
 package price, so a still-buyable original return can read as a different
 itinerary. A re-check is not a booking guarantee: the price and terms are
 confirmed only on the provider's own page. The fresh search compares up to the
-100 cheapest one-way offers (20 for packaged trips); the result notes any
-truncation.
+100 cheapest one-way offers, and the result notes any truncation. For packaged
+trips it compares every package the search fetched.
 
 ## Price history and watches
 
@@ -1105,7 +1117,10 @@ To keep the current run's quotes across server restarts, pass
 Use `get_travel_memory` without arguments to list active snapshots or with
 `{"name":"jfk-lhr"}` to read one. Each run needs its own opt-in (1–168
 hours from observation). A complete, freshly recorded run can save one
-snapshot per watch, up to 256 KiB. Check `remembered` and `expires_at`.
+snapshot per watch, up to 256 KiB. A round trip or multi-city run qualifies
+when its only limit is the bounded set of candidates those searches read
+(`bounded_outbound_board`, `bounded_multi_city_leaders`); a failed page, a
+deadline or unloaded evidence still disqualifies it. Check `remembered` and `expires_at`.
 A failed refresh can leave an earlier snapshot intact. Always check
 `observed_at`. Historical quotes never establish current availability.
 
@@ -1173,7 +1188,7 @@ parsed fields. The report types and JSON fields are defined in
 | `no_results` | The search returned no results. On a public page the message names the route and dates asked for. |
 | `currency_mismatch` | Owned rows existed, but none matched the requested currency keep. Skiplagged cards are USD; viajante does not convert. |
 | `rejected` | Google Flights rejected this query. Check the route and dates, or try one airport. On a public page the message names them. |
-| `blocked` | Google paused the request or blocked access. The message says how long to wait. Do not add airports or start a new search until then. The batch is not replayed. |
+| `blocked` | Google paused the request or blocked access, asked to verify the request, or returned a search form with both airports blank. The message says how long to wait. Do not add airports or start a new search until then. The batch is not replayed. |
 | `markup_drift` | The page could not be read. Wait and retry this one search once. If it persists, run viajante on your own computer. A catalog that lists destination cards but no priced rows is the same code. |
 | `cards_unparsed` | A public Flights or Booking page loaded, but some attempted cards did not parse. Parsed rows are kept; the query is partial (`seen` and `parsed` on its `page_errors`). Every card failing stays `markup_drift`. |
 | `fetch_failed` | The request failed for another reason. |

@@ -388,6 +388,14 @@ class BookingHotelsSourceTests(unittest.TestCase):
             source = self.source_for(page, Path(tmp))
             with self.assertRaisesRegex(RuntimeError, "none could be parsed"):
                 source.fetch(query(), build_applied_filters(query(), currency="EUR"), 24)
+            with (
+                patch("viajante.hotels.BookingHotelsSource", return_value=source),
+                patch("viajante.hotels.playwright_available", return_value=True),
+                patch("viajante.hotels.interruptible_sleep") as sleep,
+            ):
+                report = search_hotels([query()], source="booking", currency="EUR")
+        self.assertEqual(report.queries[0].error.code.value, "markup_drift")
+        sleep.assert_not_called()
         self.assertTrue(page.closed)
 
     def test_unparsed_page_failure_names_the_page_and_counts_without_the_query(self) -> None:

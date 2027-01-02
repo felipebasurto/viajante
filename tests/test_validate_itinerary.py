@@ -575,6 +575,38 @@ class ValidateItineraryTests(unittest.TestCase):
             )
             self.assertIs(checked.feasible, None if kind is None else False)
 
+    def test_no_overnight_reads_dates_or_layover_hours(self) -> None:
+        day, after = "2026-12-01", "2026-12-02"
+
+        def check(arrived=None, left=None, hours=None, *, dep="12:00", hub="BOS", stops=1):
+            inbound = {**_segment("JFK", "BOS"), "arrival_date": arrived}
+            outbound = {**_segment(hub, "LAX", departure=dep), "departure_date": left}
+            row = _row(
+                "JFK", "LAX", day, evidence_id="n", segments=[inbound, outbound], stops_count=stops
+            )
+            if hours is not None:
+                row["offer"]["legs"][0]["layovers"] = [{"city": "Boston", "hours": hours}]
+            return _status(validate_itinerary([row], {"no_overnight": True}), "no_overnight")
+
+        self.assertEqual(check(day, day), "pass")
+        self.assertEqual(check(day, after), "fail")
+        self.assertEqual(check(hours=2.0), "pass")
+        self.assertEqual(check(hours=26.0), "fail")
+        self.assertEqual(check(dep="08:00"), "fail")
+        for unproven in (
+            check(),
+            check(day),
+            check(after, day, 2.0),
+            check(day, day, dep="08:00"),
+            check(day, "soon", 2.0),
+            check(hours=12.0),
+            check(hours=0.5),
+            check(hours="2"),
+            check(day, day, 2.0, hub="MHT"),
+            check(day, day, stops=2),
+        ):
+            self.assertEqual(unproven, "unknown")
+
     def test_unknown_constraint_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "unsupported itinerary constraints"):
             validate_itinerary([], {"optimal": True}, currency="USD")

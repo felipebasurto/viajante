@@ -3,18 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Sequence
 
 from viajante.flight_filters import (
     OfferFilters,
     _passes_overnight_filters,
     _passes_packaged_leg,
     _passes_via_filters,
-)
-from viajante.flight_offers import (
-    FlightSearchSort,
-    _offer_sort_key,
-    _rank_offers,
 )
 from viajante.models import FlightOffer, Trip
 
@@ -35,40 +29,6 @@ def package_shop_filters(filters: OfferFilters, packaged: bool) -> OfferFilters:
         require_overnight=None,
         max_duration_hours=None,
     )
-
-
-def _package_pools(
-    offers: Sequence[FlightOffer],
-    trip: Trip,
-    filters: OfferFilters,
-    *,
-    top: int,
-    sort: FlightSearchSort,
-    pareto: bool,
-) -> tuple[list[FlightOffer], list[FlightOffer]]:
-    """Keep the original ranking prefix. Only Pareto needs the remaining passing rows.
-
-    Judge chunks of ``top`` at a time until there are enough distinct ranked offers.
-    Later rows must not change the ordinary ranking, recommendation or stops comparison.
-    """
-    candidates = sorted(offers, key=lambda offer: _offer_sort_key(offer, sort))
-    eligible: list[FlightOffer] = []
-    for start in range(0, len(candidates), top):
-        eligible.extend(
-            offer
-            for offer in candidates[start : start + top]
-            if _passes_packaged_filters(offer, trip, filters)
-        )
-        if len(_rank_offers(eligible, top=top, sort=sort)) >= top:
-            if pareto:
-                rest = [
-                    offer
-                    for offer in candidates[start + top :]
-                    if _passes_packaged_filters(offer, trip, filters)
-                ]
-                return eligible, eligible + rest
-            break
-    return eligible, eligible
 
 
 def _passes_packaged_filters(offer: FlightOffer, trip: Trip, filters: OfferFilters) -> bool:

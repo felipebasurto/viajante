@@ -10,8 +10,10 @@ from dataclasses import replace
 from datetime import date
 
 from test_google_flights_public import _context
-from test_public_rt_dates_batch import START, _BatchClient, _echo, _Pages, _search, _SerialClient
-from viajante.dates import search_dates, search_flex
+from test_public_rt_dates_batch import _BatchClient, _echo, _Pages, _search, _SerialClient
+from viajante.dates import nearby_date_grid, search_dates, search_flex
+from viajante.flight_filters import NO_OFFER_FILTERS
+from viajante.flights import lowest_fares_only, search_flights
 from viajante.google_flights import RawFlightCard
 from viajante.google_flights_public import PublicGoogleFlightsHttpSource
 from viajante.models import RawJourneyLeg, RawSegment
@@ -146,28 +148,110 @@ class CalendarBoundTests(unittest.TestCase):
         lying = _compare(self, _Board([[*day, (0, 4, [(480, 0, 4)])] for day in days], lie=5))
         self.assertEqual(len(lying), 14)
 
-    def test_a_flex_search_still_reads_every_candidate(self) -> None:
+    def test_a_flex_search_reads_every_candidate_of_the_chosen_day_only(self) -> None:
         board = _Board([[(1, 10, [(500 + 50 * slot, 1, 10)]) for slot in range(4)]] * 3)
+        read = _flex(self, board)
+        self.assertEqual(sorted(read), [(0, 0), (1, 0), (1, 1), (1, 2), (1, 3), (2, 0)])
+
+    def test_random_flex_boards_match_reading_every_return_page(self) -> None:
+        rng = random.Random(11)
+        for _ in range(8):
+            _flex(self, _Board(_random_days(rng, 5)), sort=rng.choice(["ranked", "duration"]))
+
+    def test_a_lowest_fare_search_reads_only_pages_that_can_lower_it(self) -> None:
+        rng = random.Random(5)
+        read = total = 0
+        for count in (1, 4, 9):
+            days = _random_days(rng, count)
+            board = _Board(days)
+            every = _flights(_BatchClient(board), board)
+            client = _BatchClient(board)
+            with lowest_fares_only():
+                bounded = _flights(client, board)
+            self.assertEqual(every, bounded)
+            read += sum(url in board.returns for url in client.urls)
+            total += sum(len(day) for day in days)
+        self.assertLess(read, total * 0.7)
+
+    def test_a_nearby_grid_does_not_look_for_a_stops_comparison(self) -> None:
+        board = _Board([[(0, 4, [(400 + 50 * slot, 0, 4)]) for slot in range(4)]] * 3)
         client = _BatchClient(board)
         source = PublicGoogleFlightsHttpSource(currency="EUR", client=client)
         with unittest.mock.patch(
             "viajante.google_flights_public.parse_shopping_page", side_effect=board.parse
         ):
-            around = board.trips[1].departure_date
-            search_flex(
+            grid = nearby_date_grid(
+                source,
+                board.trips[1],
+                1,
+                filters=NO_OFFER_FILTERS,
+                baggage_buffer=0,
+                progress=lambda _: None,
+            )
+        self.assertEqual([cell.price for cell in grid.prices], [400, 400, 400])
+        self.assertEqual(sum(url in board.returns for url in client.urls), 3)
+
+
+def _random_days(rng: random.Random, count: int):
+    return [
+        [
+            (
+                rng.randint(0, 2),
+                rng.randint(4, 15),
+                [
+                    (rng.randrange(400, 900, 20), rng.randint(0, 2), rng.randint(4, 15))
+                    for _ in range(rng.randint(1, 4))
+                ],
+            )
+            for _ in range(rng.randint(1, 8))
+        ]
+        for _ in range(count)
+    ]
+
+
+def _flex(case: unittest.TestCase, board: _Board, **extra) -> list[tuple[int, int]]:
+    around = board.trips[len(board.trips) // 2].departure_date
+    seen = []
+    client = _BatchClient(board)
+    for transport in (_SerialClient(board), client):
+        source = PublicGoogleFlightsHttpSource(currency="EUR", client=transport)
+        with unittest.mock.patch(
+            "viajante.google_flights_public.parse_shopping_page", side_effect=board.parse
+        ):
+            report = search_flex(
                 "HAN",
                 "SIN",
                 around,
-                1,
+                len(board.trips) // 2,
                 adults=2,
                 trip="rt",
                 nights=7,
                 max_stops=2,
                 currency="EUR",
                 source=source,
+                **extra,
             )
-        self.assertEqual(around, date(START.year, START.month, START.day + 1))
-        self.assertEqual(len({url for url in client.urls if url in board.returns}), 12)
+        offers = [(o.price, o.departure, o.duration_hours, o.stops_count) for o in report.offers]
+        seen.append((_rows(report), report.chosen_date, offers, report.stops_compare))
+    case.assertEqual(*seen)
+    return [board.returns[url] for url in client.urls if url in board.returns]
+
+
+def _flights(client, board: _Board):
+    client.get = lambda url, timeout: _BatchClient.get_many(client, [url], timeout=timeout)[0]
+    source = PublicGoogleFlightsHttpSource(currency="EUR", client=client)
+    with (
+        unittest.mock.patch("viajante.flights.GoogleFlightsHttpSource", return_value=source),
+        unittest.mock.patch(
+            "viajante.google_flights_public.parse_shopping_page", side_effect=board.parse
+        ),
+    ):
+        report = search_flights(board.trips, top=1, sort="fare", currency="EUR")
+    return [
+        (o.price, o.departure, o.duration_hours, o.stops_count)
+        for row in report.queries
+        for o in row.offers
+    ]
 
 
 if __name__ == "__main__":

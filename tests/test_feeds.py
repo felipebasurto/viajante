@@ -6,8 +6,9 @@ import _isolate  # noqa: F401
 import unittest
 from datetime import date
 from html import escape
+from unittest.mock import patch
 
-from viajante.feeds import FeedError, check_feed_url, feed_hints, feed_label
+from viajante.feeds import FeedError, _codes, check_feed_url, feed_hints, feed_label
 
 HOMES = ("JFK", "EWR", "LGA", "LHR", "GRU")
 
@@ -37,6 +38,15 @@ class FeedHintTests(unittest.TestCase):
             with self.subTest(title):
                 hint = _one(title)
                 self.assertEqual(hint and (hint.origins[0], hint.destinations[0]), route)
+
+    def test_a_long_description_is_read_in_one_pass(self) -> None:
+        filler = "Time to visit Lisbon or go to Paris. " * 2000
+        detail = escape(f"{filler}<<< Fly out of São Paulo to Miami, then to Rome from London.")
+        body = f"<rss><item><description>{detail}</description></item></rss>".encode()
+        with patch("viajante.feeds._codes", wraps=_codes) as lookup:
+            _count, (hint,) = feed_hints(body, HOMES)
+        self.assertEqual((hint.origins, hint.destinations), (("GRU",), ("MIA",)))
+        self.assertLess(lookup.call_count, 100)
 
     def test_dates_are_kept_and_a_past_item_is_dropped(self) -> None:
         year = date.today().year + 1

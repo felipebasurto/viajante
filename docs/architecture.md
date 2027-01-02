@@ -118,7 +118,8 @@ so keeping the cheapest k prefixes preserves the global top k. Count every
 prefix separately. A sorted arrival index lets departures with the same
 connection window share the count and prefix merge.
 
-`travel_memory.py` projects a complete watch run onto an allowlist and links
+`travel_memory.py` projects a complete watch run onto an allowlist. A run marked
+partial only by a bounded round-trip or multi-city search also qualifies. It links
 it to recorded observation IDs. A locked comparison of the saved watch
 prevents an in-flight run from overwriting a changed watch. The historical
 snapshot stays outside the live evidence ledger and the replay cache.
@@ -227,6 +228,10 @@ tries at most eight outbound choices, sorted by their displayed amount, and
 opens a return page for each. A date calendar keeps one row per day, so it reads
 each day's cheapest nonstop and connecting outbounds first, for several days at
 once, and then only the return pages whose listed fare could still change the row.
+A nearby-date grid and a deals check keep only the lowest fare, so they start with
+the cheapest outbounds alone. `flex` keeps the skipped candidates of each day and
+reads them for the chosen day only. The missing days of all grids in one search,
+and of all `--nearby` calendars, go out in one batch per trip kind.
 Google lists an outbound at its cheapest package total. Every page read checks
 that, and one package below its listed fare turns the skipping off.
 The return URL encodes the outbound's owned
@@ -296,6 +301,9 @@ clock; keep the top N. Then it stamps:
   computing `stay_minutes`. The segment evidence already identifies the
   interval, so this derived field stays outside the evidence ID. Time bounds
   apply in the shared offer pool before package ranking and calendar pricing.
+  That pool (`_shop_offers` in `flight_offers.py`) also runs the per-journey
+  package filters from `flight_packages.py`, so flights, dates, flex, and
+  nearby days keep the same packages.
 - `pareto` is opt-in. The comparison uses only eligible fares, including
   the rest of the filtered package pool past the ordinary ranking prefix.
   Scan distinct (price, minutes, stops) triples in ascending order. A previous
@@ -322,8 +330,14 @@ Only failures that can succeed on a second try are retried:
 - Empty results, markup drift, and HTTP 5xx may be retried once. The public-page
   sweep does not replay a request after HTTP 429 or raw RPC status 13, and does
   not switch to browser detail after a block. A batch stops
-  scheduling pending work on a block; unsent work reports `request_sent: false`
+  scheduling pending page requests on a block, including HTTP 403 and block pages; unsent work reports `request_sent: false`
   and `attempts: 0`.
+- Google's `/sgsync` verification page ("Verifying your request...") and a
+  search form with both airports blank and a two-slot `ds:1` are `blocked`.
+  Both are what Google serves shared cloud IPs for routes that return results
+  from a home connection. They are classified before the echo checks, are never
+  replayed, stop the rest of that search and record no cooldown. Viajante never
+  runs the verification script. The browser path still passes through `/sgsync`.
 - A direct HTTP 429 resets the TLS session and writes a shared cooldown file in the
   state dir (2 min, or the named Retry-After up to 30 min). While it runs, every Google search in
   any viajante process on the machine fails instantly with `Not sent.` and

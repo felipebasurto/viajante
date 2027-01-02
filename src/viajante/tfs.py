@@ -71,8 +71,9 @@ TRIP_ROUND_TRIP = 1
 TRIP_MULTI_CITY = 3
 _PASSENGER_ADULT = 1
 _PASSENGER_CHILD = 2
-_PASSENGER_INFANT_IN_SEAT = 3
-_PASSENGER_INFANT_ON_LAP = 4
+# Google's own order, read from the page's passenger controls on 2027-01-02.
+_PASSENGER_INFANT_ON_LAP = 3
+_PASSENGER_INFANT_IN_SEAT = 4
 
 
 def encode_tfs(trip: Trip) -> str:
@@ -299,8 +300,8 @@ def _encode_route_messages(
     passengers = (
         (_PASSENGER_ADULT,) * adults
         + (_PASSENGER_CHILD,) * children
-        + (_PASSENGER_INFANT_IN_SEAT,) * infants_in_seat
         + (_PASSENGER_INFANT_ON_LAP,) * infants_on_lap
+        + (_PASSENGER_INFANT_IN_SEAT,) * infants_in_seat
     )
     shop = provider if provider is not None else ProviderShop()
     flights = b"".join(_len_delim(_INFO_DATA, route) for route in route_messages)

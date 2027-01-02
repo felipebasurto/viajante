@@ -301,6 +301,13 @@ class ConsentStateTests(unittest.TestCase):
         with self.assertRaisesRegex(HotelsBlocked, "cookies"):
             GoogleHotelsSource._page(page, "https://www.google.com/travel/search")
 
+    def test_hotels_report_a_verification_page_as_blocked(self) -> None:
+        page = SweepHttpResponse(
+            200, "<title>Verifying...</title>", "https://www.google.com/sgsync"
+        )
+        with self.assertRaisesRegex(HotelsBlocked, "verify"):
+            GoogleHotelsSource._page(page, "https://www.google.com/travel/search")
+
     def test_no_script_link_survives_the_page_filter(self) -> None:
         page = filter_page(_script_only_page(FORMS).encode()).decode()
         self.assertEqual(_consent_form_url(page, SCRIPT_ONLY), FORMS)

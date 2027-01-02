@@ -261,6 +261,16 @@ class RecordingGateTests(_State):
         self.assertEqual(row["query_key"], older["query_key"])
         self.assertNotIn("less_emissions", row["filters"])
 
+    def test_hotel_distance_sort_splits_the_query_key(self) -> None:
+        report, base = _hotel_report(900.0), {"top": 1, "near": (38.7, -9.1)}
+        older, default, nearest = (
+            history.hotel_observations(report, {**base, **extra})[0]
+            for extra in ({}, {"sort": "price"}, {"sort": "distance"})
+        )
+        self.assertEqual(default["query_key"], older["query_key"])
+        self.assertNotEqual(nearest["query_key"], older["query_key"])
+        self.assertEqual(nearest["filters"]["sort"], "distance")
+
 
 class ImmutabilityAndBoundsTests(_State):
     def test_malformed_query_rows_are_skipped_and_preserved_on_append(self) -> None:
@@ -1041,7 +1051,10 @@ history.append_observations([row])
 """
 
 _SAVE = """
-import sys, time
+import os, sys, time
+state = os.environ["VIAJANTE_STATE_DIR"]
+import _isolate  # Share the parent's frozen date: a past departure is refused.
+os.environ["VIAJANTE_STATE_DIR"] = state
 from pathlib import Path
 from viajante import watch
 start, index, day = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -1056,7 +1069,13 @@ class ConcurrencyTests(_State):
 
     def run_together(self, script: str, *extra: str) -> None:
         start = self.state / "go"
-        env = {**os.environ, "VIAJANTE_STATE_DIR": str(self.state)}
+        env = {
+            **os.environ,
+            "VIAJANTE_STATE_DIR": str(self.state),
+            "PYTHONPATH": os.pathsep.join(
+                [str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]
+            ),
+        }
         procs = [
             subprocess.Popen(
                 [sys.executable, "-c", script, str(start), str(i), *extra],

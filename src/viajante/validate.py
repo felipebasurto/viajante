@@ -466,37 +466,86 @@ def _operator_check(
     )
 
 
+def _connection_overnight(
+    inbound: Mapping[str, object], outbound: Mapping[str, object], hours: object
+) -> Optional[bool]:
+    """Whether one connection crosses local midnight: by its dates, else by its layover hours."""
+    arrival, departure = inbound.get("arrival"), outbound.get("departure")
+    arrival = arrival if isinstance(arrival, str) else None
+    departure = departure if isinstance(departure, str) else None
+    airport = inbound.get("destination")
+    if not isinstance(airport, str) or not airport or airport != outbound.get("origin"):
+        return _overnight_from_owned_clocks(arrival, departure, None)
+    arr, dep = _clock_minutes(arrival), _clock_minutes(departure)
+    arrived, left = inbound.get("arrival_date"), outbound.get("departure_date")
+    if arrived is not None and left is not None:
+        try:
+            days = (_iso_date(left, role="") - _iso_date(arrived, role="")).days
+        except ValueError:
+            return None
+        if days < 0 or (days == 0 and arr is not None and dep is not None and dep < arr):
+            return None  # Contradictory evidence proves neither answer.
+        return days > 0
+    if (
+        isinstance(hours, bool)
+        or not isinstance(hours, (int, float))
+        or not 0 <= hours < math.inf
+        or (arr is not None and dep is not None and hours < (dep - arr) / 60 - 1)
+    ):
+        return _overnight_from_owned_clocks(arrival, departure, None)
+    return _overnight_from_owned_clocks(arrival, departure, float(hours))
+
+
+def _journey_stops(offer: Mapping[str, object], journey: Mapping[str, object], count: int):
+    text = journey.get("stops")
+    stops = parse_stops_count(text) if isinstance(text, str) else None
+    if stops is None and count == 1:
+        known = offer.get("stops_count")
+        if isinstance(known, int) and not isinstance(known, bool):
+            stops = known
+    return stops
+
+
 def _overnight_check(
     selected: Sequence[tuple[Mapping[str, object], Mapping[str, object]]],
 ) -> ConstraintCheck:
     if not selected:
         return _nothing_selected("no_overnight")
-    for _query, offer in selected:
+    unproven: Optional[str] = None
+    for query, offer in selected:
         journeys = _journey_legs(offer)
         if not journeys:
-            return _status("no_overnight", "unknown", "individual segment clocks are missing")
+            unproven = unproven or "individual segment clocks are missing"
+            continue
+        if not _complete_journeys(query, offer):
+            unproven = unproven or "journey evidence is incomplete"
         for journey in journeys:
             raw = journey.get("segments")
-            if raw is None:
-                return _status("no_overnight", "unknown", "individual segment clocks are missing")
             segments = tuple(
                 _mapping(item, role="offer.legs[].segments[]")
-                for item in _items(raw, role="offer.legs[].segments")
+                for item in _items(raw if raw is not None else (), role="offer.legs[].segments")
             )
             if not segments:
-                return _status("no_overnight", "unknown", "individual segment clocks are missing")
-            for inbound, outbound in zip(segments, segments[1:], strict=False):
-                arrival = inbound.get("arrival")
-                departure = outbound.get("departure")
-                overnight = _overnight_from_owned_clocks(
-                    arrival if isinstance(arrival, str) else None,
-                    departure if isinstance(departure, str) else None,
-                    None,
+                unproven = unproven or "individual segment clocks are missing"
+                continue
+            layovers = journey.get("layovers")
+            rows = _items(layovers, role="offer.legs[].layovers") if layovers is not None else ()
+            gaps = len(segments) - 1
+            if (_journey_stops(offer, journey, len(journeys)) or 0) > gaps or len(rows) > gaps:
+                unproven = unproven or "a connection's segments are missing"
+            for index, (inbound, outbound) in enumerate(zip(segments, segments[1:], strict=False)):
+                hours = (
+                    _mapping(rows[index], role="offer.legs[].layovers[]").get("hours")
+                    if len(rows) == gaps
+                    else None
                 )
+                overnight = _connection_overnight(inbound, outbound, hours)
                 if overnight is None:
-                    return _status("no_overnight", "unknown", "a connection night is not provable")
+                    unproven = unproven or "a connection night is not provable"
                 if overnight:
                     return _status("no_overnight", "fail", "an owned connection crosses a night")
+    if unproven:
+        return _status("no_overnight", "unknown", unproven)
     return _status("no_overnight", "pass", "owned connections do not cross a night")
 
 
@@ -517,12 +566,7 @@ def _layover_check(
         if journeys is None:
             return _status(constraint, "unknown", "journey evidence is incomplete")
         for journey in journeys:
-            text = journey.get("stops")
-            stops = parse_stops_count(text) if isinstance(text, str) else None
-            if stops is None and len(journeys) == 1:
-                count = offer.get("stops_count")
-                if isinstance(count, int) and not isinstance(count, bool):
-                    stops = count
+            stops = _journey_stops(offer, journey, len(journeys))
             if stops is None:
                 return _status(constraint, "unknown", "a journey stop count is missing")
             layovers = journey.get("layovers")

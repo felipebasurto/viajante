@@ -6,9 +6,11 @@ import functools
 import random
 import threading
 import time
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Callable, Literal, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Iterator, Literal, Optional, Protocol, Sequence, Tuple
 
 from viajante.adaptive import budget_candidates, run_budgeted
 from viajante.control import (
@@ -18,7 +20,7 @@ from viajante.control import (
     current_control,
     interruptible_sleep,
 )
-from viajante.dates import nearby_date_grid, validate_nearby_days
+from viajante.dates import nearby_date_grid, prefetch_nearby_days, validate_nearby_days
 from viajante.flight_evidence import _report_with_evidence, _stamp_google_flights_urls
 from viajante.flight_filters import (
     NO_OFFER_FILTERS,
@@ -28,6 +30,7 @@ from viajante.flight_filters import (
 )
 from viajante.flight_offers import (
     FlightSearchSort,
+    _package_pools,
     _rank_offers,
     _recommend,
     _shop_offers,
@@ -36,7 +39,6 @@ from viajante.flight_offers import (
     offers_from_cards,
     validate_sort,
 )
-from viajante.flight_packages import _package_pools, package_shop_filters
 from viajante.flight_provider import provider_options
 from viajante.flight_routes import (
     _is_route_spec,
@@ -58,7 +60,7 @@ from viajante.google_flights_detail import (
     GoogleFlightsSource,
 )
 from viajante.google_flights_public import PublicGoogleFlightsHttpSource as GoogleFlightsHttpSource
-from viajante.google_flights_public import classify_failure
+from viajante.google_flights_public import classify_failure, lowest_fare_only
 from viajante.history import recorded_flights
 from viajante.models import (
     DatePriceRow,
@@ -294,15 +296,15 @@ def _run_search(
 
     def _success_from_cards(trip: Trip, cards: Sequence[RawFlightCard]) -> QuerySuccess:
         packaged = len(trip.legs) > 1
-        shop_filters = package_shop_filters(filters, packaged)
-        pool, eligible = _shop_offers(cards, trip, shop_filters, baggage_buffer=baggage_buffer)
-        comparison_pool = eligible
+        pool, eligible = _shop_offers(cards, trip, filters, baggage_buffer=baggage_buffer)
+        comparison_pool = daily = eligible
+        limit = max(top, len(eligible)) if packaged and _ALL_PACKAGES.get() else top
         if packaged:
             eligible, comparison_pool = _package_pools(
-                eligible, trip, filters, top=top, sort=sort, pareto=pareto
+                eligible, top=limit, sort=sort, pareto=pareto
             )
             pool = eligible
-        ranked = _rank_offers(eligible, top=top, sort=sort)
+        ranked = _rank_offers(eligible, top=limit, sort=sort)
         recommendation = _recommend(trip, pool, filters, currency=currency, packaged=packaged)
         metadata_for = getattr(source, "metadata_for", None)
         page_error, scope_bound = metadata_for(trip) if callable(metadata_for) else (None, False)
@@ -321,11 +323,6 @@ def _run_search(
         ):
             # Use the calendar's fare pool. A display shortlist can hide the cheapest
             # fare, and package ranking may stop after only the first passing chunk.
-            daily = (
-                eligible
-                if isinstance(trip, FlightQuery)
-                else offers_from_cards(cards, trip, filters, baggage_buffer=baggage_buffer)
-            )
             if daily:
                 day_query = replace(trip, nearby_label=None) if trip.nearby_label else trip
                 nearby_rows[day_query] = DatePriceRow(
@@ -718,8 +715,9 @@ def _query_blocked(result: QueryResult) -> bool:
 
 def _grid_blocked(grid: NearbyDates) -> bool:
     return any(
-        cell.error is not None and cell.error.code == SearchErrorCode.BLOCKED
+        error is not None and error.code == SearchErrorCode.BLOCKED
         for cell in grid.prices
+        for error in (cell.error, *cell.page_errors)
     )
 
 
@@ -749,6 +747,17 @@ def _attach_nearby_dates(
     note = _nearby_progress(progress)
     updated: list[QueryResult] = []
     stopped = False
+    trips = [r.query for r in report.queries if isinstance(r.query, (FlightQuery, RoundTrip))]
+    if len(trips) > 1 and callable(getattr(source, "fetch_many", None)):
+        nearby_rows = prefetch_nearby_days(
+            source,
+            trips,
+            days,
+            filters=filters,
+            baggage_buffer=baggage_buffer,
+            progress=note,
+            observed=nearby_rows,
+        )
     for result in report.queries:
         if stopped or not isinstance(result.query, (FlightQuery, RoundTrip)):
             updated.append(result)
@@ -770,6 +779,36 @@ def _attach_nearby_dates(
             stopped = True
             progress("nearby dates stopped after a provider block")
     return replace(report, queries=tuple(updated))
+
+
+_ALL_PACKAGES: ContextVar[bool] = ContextVar("all_packages", default=False)
+
+
+@contextmanager
+def every_package() -> Iterator[None]:
+    """Scope in which a packaged search returns every package it fetched.
+
+    ``top`` stays part of the price-history key, so recorded series continue.
+    """
+    token = _ALL_PACKAGES.set(True)
+    try:
+        yield
+    finally:
+        _ALL_PACKAGES.reset(token)
+
+
+def _lowest_fare(trip: Trip, cards: Sequence[RawFlightCard]) -> Optional[float]:
+    offers = offers_from_cards(cards, trip, NO_OFFER_FILTERS)
+    return min((offer.price for offer in offers), default=None)
+
+
+def lowest_fares_only() -> AbstractContextManager[None]:
+    """Scope for a ``search_flights`` caller that reads only each query's lowest fare.
+
+    Round trips skip return pages that cannot lower it, so counts and comparisons
+    beside that one offer cover fewer packages. The search must name no local filters.
+    """
+    return lowest_fare_only(_lowest_fare)
 
 
 @controlled

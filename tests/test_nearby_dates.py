@@ -5,6 +5,7 @@ from __future__ import annotations
 import _isolate  # noqa: F401
 import io
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,8 +15,10 @@ from test_google_flights_public import _round_trip_card
 from viajante.cli import main
 from viajante.cli_report import _print_report
 from viajante.control import SearchDeadline
+from viajante.dates import search_dates, search_flex
+from viajante.envelope import stamp_search
 from viajante.flights import search_flights
-from viajante.google_flights import GoogleFlightsBlocked
+from viajante.google_flights import GoogleFlightsBlocked, GoogleFlightsMarkupError
 from viajante.models import (
     FlightLeg,
     FlightQuery,
@@ -152,11 +155,11 @@ class NearbyReuseTests(unittest.TestCase):
                 )
             )
 
-    def test_partial_pages_are_not_reused_and_deadlines_preserve_known_cells(self):
+    def test_a_partial_page_is_asked_once_more_and_deadlines_preserve_known_cells(self):
         self.source.partial.add(self.query(0))
         self.source.failures[self.query(-1)] = SearchDeadline()
         report = self.run_grid(self.query(0), self.query(1))
-        self.assertEqual(self.source.sent.count(self.query(0)), 3)
+        self.assertEqual(self.source.sent.count(self.query(0)), 2)
         self.assertEqual(self.source.sent.count(self.query(1)), 1)
         for result in report.queries:
             cells = {p.departure_date: p for p in result.nearby_dates.prices}
@@ -169,8 +172,83 @@ class NearbyReuseTests(unittest.TestCase):
         self.source.failures[self.query(-2)] = GoogleFlightsBlocked("paused", status=429)
         report = self.run_grid(self.query(0), self.query(1))
         self.assertIsNone(report.queries[1].nearby_dates)
-        self.assertNotIn(self.query(3), self.source.sent)
         self.assertEqual(report.queries[0].nearby_dates.prices[2].price, 100)
+
+    def test_every_grid_of_a_search_shares_one_batch(self):
+        self.source.failures[self.query(-1)] = ()
+        with patch.object(self.source, "fetch_many", wraps=self.source.fetch_many) as batch:
+            report = self.run_grid(self.query(0), self.query(1), self.query(2))
+        self.assertEqual(batch.call_count, 2, "one batch for the queries, one for their grids")
+        self.assertEqual(self.source.sent.count(self.query(-1)), 1)
+        self.assertIsNone(report.queries[1].nearby_dates.prices[0].price)
+
+    def test_block_on_a_partly_read_day_stops_later_grids(self):
+        blocked = GoogleFlightsBlocked("paused", status=429)
+        self.source.metadata_for = lambda trip: (
+            blocked if trip == self.query(2) else None,
+            False,
+        )
+        report = self.run_grid(self.query(0), self.query(1))
+        self.assertIsNone(report.queries[1].nearby_dates)
+
+    def test_partly_read_day_carries_page_errors_and_makes_the_envelope_partial(self):
+        self.source.partial.add(self.query(1))
+        report = self.run_grid(self.query(0))
+        payload = stamp_search(dict(report.to_dict()))
+        self.assertEqual(payload["completeness"], "partial")
+        self.assertEqual(payload["error_code"], "cards_unparsed")
+        cells = payload["queries"][0]["nearby_dates"]["prices"]
+        self.assertEqual([c["offset_days"] for c in cells if "page_errors" in c], [1])
+        self.assertEqual(cells[3]["page_errors"][0]["code"], "cards_unparsed")
+        text = io.StringIO()
+        with patch("sys.stdout", text):
+            _print_report(report)
+        self.assertIn("cards_unparsed: Some cards did not parse.", text.getvalue())
+
+    def test_cli_grid_omits_deltas_when_the_requested_day_has_no_fare(self):
+        self.source.failures[self.query(0)] = GoogleFlightsMarkupError("page did not load")
+        report = self.run_grid(self.query(0))
+        self.assertIsNone(report.queries[0].nearby_dates.prices[0].delta)
+        text = io.StringIO()
+        with patch("sys.stdout", text):
+            _print_report(report)
+        self.assertIn(
+            f"    {self.query(-2).departure_date}  -2  98 USD  cheapest\n", text.getvalue()
+        )
+
+    def test_round_trip_calendars_filter_every_journey_like_flights(self):
+        def board(trip):
+            base = _round_trip_card(trip.departure_date, 5, "$600")
+            early = replace(base.legs[1], departure="05:00", segments=())
+            return [replace(base, price="$400", legs=(base.legs[0], early)), base]
+
+        pruned = []
+
+        def window(trips, on_day, can_change=None):
+            for index, trip in enumerate(trips):
+                cards = board(trip)
+                if can_change is not None:
+                    pruned.append(can_change(index, cards[:1], cards[0], 500.0))
+                on_day(index, cards)
+
+        self.source.fetch = board
+        self.source.fetch_round_trip_window = window
+        trip = RoundTrip("HAN", "SIN", self.day, self.day + timedelta(days=5), max_stops=0)
+        for filters, fare in (({"depart_after": 420}, 600), ({"max_duration_hours": 12}, 400)):
+            with self.subTest(filters=filters):
+                pruned.clear()
+                options = {"currency": "USD", **filters}
+                result = search_flights([trip], nearby_days=1, **options).queries[0]
+                self.assertEqual(min(o.price for o in result.offers), fare)
+                self.assertEqual([c.price for c in result.nearby_dates.prices], [fare] * 3)
+                options.update(nights=5, max_stops=0, source=self.source)
+                days = search_dates("HAN", "SIN", self.day, self.day, **options).days
+                self.assertEqual(days[0].price, fare)
+                # Only a rejected 400 package leaves a 500 outbound worth reading.
+                self.assertEqual(set(pruned), {fare == 600})
+                flex = search_flex("HAN", "SIN", self.day, 1, **options)
+                self.assertEqual([d.price for d in flex.days], [fare] * 3)
+                self.assertEqual(min(o.price for o in flex.offers), fare)
 
 
 class NearbyDateGridTests(unittest.TestCase):

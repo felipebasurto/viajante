@@ -375,6 +375,16 @@ def place_label_codes(label: str) -> Tuple[str, ...]:
     return tuple(row.iata for row in pool)
 
 
+def place_spellings(code: str) -> frozenset[str]:
+    """Folded city labels that ``place_label_codes`` may resolve to this airport."""
+    airport = get_airport(code)
+    city = _fold(airport.city) if airport is not None else ""
+    if not city:
+        return frozenset()
+    aliases = {*_QUERY_REWRITE, *_CITY_ALSO}
+    return frozenset({city, *(alias for alias in aliases if city in city_name_forms(alias))})
+
+
 def same_city_iata(code: str) -> Tuple[str, ...]:
     """Owned same-city passenger codes for optional `--nearby` expand.
 

@@ -182,6 +182,7 @@ def search_explore(
     baggage_buffer: Optional[int] = None,
     progress: Optional[Callable[[str], None]] = None,
     source: Optional[ExploreSource] = None,
+    stop_on_block: bool = False,
     cancel: Optional[threading.Event] = None,
     deadline_seconds: Optional[float] = None,
 ) -> ExploreReport | tuple[ExploreReport, ...]:
@@ -293,6 +294,12 @@ def search_explore(
                 min_distance_km and (route_distance_km((code, place.iata)) or 0) < min_distance_km
             )
         )
+        # A provider code outside the airport catalogue cannot be shopped; the rest still can.
+        unknown = [place.iata for place in places if not is_known_iata(place.iata)]
+        notes = () if members else tuple(warnings)
+        if unknown:
+            places = tuple(place for place in places if is_known_iata(place.iata))
+            notes += (f"not in the airport catalogue, so not priced: {', '.join(unknown)}",)
         chosen = places[:top]
         shops = [
             calendar_trip(
@@ -380,7 +387,7 @@ def search_explore(
         stop_reason, stop_note = explore_stop(error, pricing_errors)
         empty_reason: Optional[EmptyReason] = None
         if not priced and error is None and not pricing_errors:
-            if window_misses and month_window_shop:
+            if unknown or (window_misses and month_window_shop):
                 empty_reason = "not_loaded"
             elif catalog_count == 0 or (places and not shop_cards):
                 empty_reason = "provider_empty"
@@ -416,13 +423,16 @@ def search_explore(
             nearby_label=nearby_label,
             currency=currency,
             empty_reason=empty_reason,
-            warnings=() if members else tuple(warnings),
+            warnings=notes,
         )
 
     def _limited(report: ExploreReport) -> bool:
-        if report.error is not None and report.error.rate_limited:
-            return True
-        return any(row.error.rate_limited for row in report.pricing_errors)
+        errors = [row.error for row in report.pricing_errors]
+        if report.error is not None:
+            errors.append(report.error)
+        return any(
+            e.rate_limited or (stop_on_block and e.code == SearchErrorCode.BLOCKED) for e in errors
+        )
 
     try:
         if not members:
@@ -491,8 +501,10 @@ def _merge_metro_reports(
     coverages = tuple(report.coverage for report in reports if report.coverage is not None)
     stop_reason, stop_note = explore_stop(error, pricing_errors)
     if skipped:
-        stop_reason = "rate_limited"
-        stop_note = f"not sent after rate limit: {', '.join(skipped)}; {stop_note}"
+        limited = any(e.rate_limited for e in (error, *(row.error for row in pricing_errors)) if e)
+        stop_reason = "rate_limited" if limited else "blocked"
+        why = "rate limit" if limited else "block"
+        stop_note = f"not sent after {why}: {', '.join(skipped)}; {stop_note}"
     empty_reason: Optional[EmptyReason]
     if destinations:
         empty_reason = None
@@ -533,7 +545,7 @@ def _merge_metro_reports(
         nearby_label=f"metro {origin}",
         currency=first.currency,
         empty_reason=empty_reason,
-        warnings=warnings,
+        warnings=tuple(dict.fromkeys((*warnings, *(w for r in reports for w in r.warnings)))),
     )
 
 

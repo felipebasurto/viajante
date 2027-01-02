@@ -235,6 +235,8 @@ def _split_filters_from_shop(shop: dict[str, Any]) -> SplitFilters:
         depart_window=shop["depart_window"],
         arrive_before=shop["arrive_before"],
         depart_after=shop["depart_after"],
+        depart_before=shop["depart_before"],
+        arrive_after=shop["arrive_after"],
         via=shop["via"],
         exclude_via=shop["exclude_via"],
         no_overnight=shop["no_overnight"],
@@ -297,7 +299,7 @@ def _run_flights(args: argparse.Namespace) -> int:
                 split_query,
                 packaged=report,
                 top=args.top,
-                filters=_split_filters_from_shop(shop),
+                filters=_split_filters_from_shop({**shop, **_flight_only_filters_from_args(args)}),
                 baggage_buffer=args.baggage_buffer or 0,
                 via=_split_via(args),
                 max_hubs=args.split_max_hubs,
@@ -395,19 +397,23 @@ def _run_trip(args: argparse.Namespace) -> int:
     ):
         print(note, file=sys.stderr)
 
-    report = search_trip(
-        trips,
-        hotel_query,
-        top=args.top,
-        baggage_buffer=args.baggage_buffer,
-        progress=lambda line: print(line, file=sys.stderr),
-        sort=args.sort,
-        fetch=args.fetch,
-        currency=args.currency,
-        country=args.country,
-        hotel_source=args.source,
-        **shop,
-    )
+    try:
+        report = search_trip(
+            trips,
+            hotel_query,
+            top=args.top,
+            baggage_buffer=args.baggage_buffer,
+            progress=lambda line: print(line, file=sys.stderr),
+            sort=args.sort,
+            fetch=args.fetch,
+            currency=args.currency,
+            country=args.country,
+            hotel_source=args.source,
+            **shop,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     _print_report(report.flights, sort=args.sort)
     _print_hotel_report(report.hotels)
     _print_trip_total(report)
