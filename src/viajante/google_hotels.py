@@ -18,6 +18,7 @@ from viajante.google_flights import (
     cooldown_client,
     dispatch_posts,
     is_rate_limited_response,
+    is_verification_page,
     reset_shared_chrome_sweep_client,
     shared_chrome_sweep_client,
 )
@@ -44,7 +45,7 @@ from viajante.models import (
     SearchError,
     SearchErrorCode,
 )
-from viajante.ratelimit import PAUSE_MESSAGE
+from viajante.ratelimit import PAUSE_MESSAGE, VERIFICATION_MESSAGE
 
 HTTP_TIMEOUT_SECONDS = 30
 
@@ -273,6 +274,8 @@ class GoogleHotelsSource:
         if _is_consent_interstitial(response.url):
             # The cookie page answers 200 and holds no hotels. It is not a layout change.
             raise HotelsBlocked("Google asked to accept or reject cookies before searching.")
+        if is_verification_page(response.url):
+            raise HotelsBlocked(VERIFICATION_MESSAGE)
         if response.status in {403, 429, 503} or _looks_blocked(f"{response.text} {response.url}"):
             # A multiplexed job never sent because a sibling was 429'd carries the
             # status but no advice; it is still a rate limit, not a content block.

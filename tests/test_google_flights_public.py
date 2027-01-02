@@ -417,18 +417,30 @@ if __name__ == "__main__":
 
 
 class PublicContextTests(unittest.TestCase):
-    def test_blank_airports_do_not_prove_an_empty_route(self):
-        html = (
-            _context()
-            + '<input aria-label="Where from? " value=""><input aria-label="Where to? " value="">'
-            + "<script class='ds:1'>AF_initDataCallback({key:'ds:1',data:[[],[]]});</script>"
-        )
-        with self.assertRaisesRegex(GoogleFlightsMarkupError, "both airports blank"):
-            _source()._parse_response(
-                SweepHttpResponse(200, html),
-                "https://www.google.com/travel/flights/search",
-                FlightQuery("HAN", "SIN", OUT, adults=2),
+    def test_blank_airports_are_a_block_and_stop_the_search(self):
+        def page(origin, data="[[],[]]"):
+            return (
+                _context()
+                + f'<input aria-label="Where from? " value="{origin}">'
+                + '<input aria-label="Where to? " value="">'
+                + f"<script class='ds:1'>AF_initDataCallback({{key:'ds:1',data:{data}}});</script>"
             )
+
+        # A filter chip the blank form cannot echo must not hide the cause.
+        query = FlightQuery("HAN", "SIN", OUT, adults=2, carry_on=1)
+        client = SweepPolicyPinTests._Pages(lambda url: SweepHttpResponse(200, page(""), url))
+        source = PublicGoogleFlightsHttpSource(currency="EUR", client=client)
+        (result,) = source.fetch_many([query])
+        self.assertIsInstance(result, GoogleFlightsBlocked)
+        self.assertIn("both airports blank", str(result))
+        self.assertEqual(result.diagnostics["attempts"], 1)
+        with self.assertRaisesRegex(GoogleFlightsBlocked, "Not sent"):
+            source.fetch(query)
+        self.assertEqual(client.gets, 1)
+        # One unknown airport, or a results-shaped frame, stays a layout question.
+        for html in (page("Hanoi"), page("", "[[],[],null,null]")):
+            with self.assertRaises(GoogleFlightsMarkupError):
+                _source()._parse_response(SweepHttpResponse(200, html), "https://www.google.com/")
 
     def test_context_requires_exact_currency_party_and_cabin(self):
         source = _source()
@@ -1001,17 +1013,20 @@ class SweepPolicyPinTests(unittest.TestCase):
             self.batches += 1
             return [self.get(url, timeout=timeout) for url in urls]
 
-    def test_sync_page_replays_once_without_misreporting_currency(self) -> None:
-        sync = SweepHttpResponse(200, "<html></html>", "https://www.google.com/sgsync")
-        client = self._Pages(lambda _: sync)
+    def test_verification_page_is_a_block_and_is_not_replayed(self) -> None:
+        check = SweepHttpResponse(200, "<html></html>", "https://www.google.com/sgsync?url=x")
+        client = self._Pages(lambda _: check)
         source = PublicGoogleFlightsHttpSource(currency="EUR", client=client, sleep=lambda _: None)
-        with self.assertRaisesRegex(GoogleFlightsMarkupError, "sync page") as ctx:
+        with self.assertRaisesRegex(GoogleFlightsBlocked, "verify this request") as ctx:
             source.fetch(self.QUERY)
-        self.assertEqual(client.gets, 2)
-        self.assertEqual(ctx.exception.diagnostics["attempts"], 2)
-        client = self._Pages(lambda _: sync)
+        self.assertEqual(client.gets, 1)
+        self.assertEqual(ctx.exception.diagnostics["attempts"], 1)
+        client = self._Pages(lambda _: check)
+        source = PublicGoogleFlightsHttpSource(currency="EUR", client=client, sleep=lambda _: None)
+        (result,) = source.fetch_many([self.QUERY])
+        self.assertIsInstance(result, GoogleFlightsBlocked)
         pages, _ = source._get_pages(client, ["https://www.google.com/travel/flights"])
-        self.assertEqual((client.gets, pages[0].attempts), (2, 2))
+        self.assertEqual((client.gets, pages[0].attempts), (2, 1))
 
     def test_a_consent_wall_is_one_attempt_on_both_paths(self) -> None:
         consent = "https://consent.google.com/m?continue=https://www.google.com/travel"

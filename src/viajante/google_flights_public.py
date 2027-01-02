@@ -6,7 +6,7 @@ import re
 from dataclasses import replace
 from datetime import date
 from typing import Any, Callable, Mapping, Optional, Sequence, cast
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from viajante.airports import same_city_iata
 from viajante.carriers import ALLIANCE_TFS_CODE, _airline_filter_hit
@@ -37,6 +37,7 @@ from viajante.google_flights_explore_browser import capture_catalog, explore_ses
 from viajante.google_flights_page import (
     ds1_error_frame_status,
     extract_ds1_data,
+    is_blank_route_form,
     page_tree,
     parse_shopping_page,
     price_insight_from_page,
@@ -68,6 +69,7 @@ from viajante.models import (
 from viajante.orchestration import classify_failure as classify_provider_failure
 from viajante.parsers import parse_price, parse_stops_count
 from viajante.ratelimit import (
+    BLANK_ROUTE_MESSAGE,
     PAUSE_MESSAGE,
     note_rate_limited,
     note_repeated_throttle,
@@ -199,24 +201,8 @@ def _batch_block_provenance(responses: Sequence[SweepHttpResponse]) -> list[Swee
     ]
 
 
-class _SyncPage(GoogleFlightsMarkupError):
-    """An intermediate Google page, with no flight context to verify."""
-
-
-def _is_sync_page(response: SweepHttpResponse) -> bool:
-    url = urlsplit(response.url)
-    return (
-        response.status == 200
-        and url.path == "/sgsync"
-        and (url.hostname == "google.com" or (url.hostname or "").endswith(".google.com"))
-        and not response.blocked
-        and not response.rate_limited
-        and not response.deadline
-    )
-
-
 def _response_retriable(response: SweepHttpResponse) -> bool:
-    """Once-retry, matching ``_read_page_retry``: transport failures, sync pages and HTTP 5xx.
+    """Once-retry, matching ``_read_page_retry``: transport failures and HTTP 5xx only.
 
     A transport failure is retriable even when this page was not sent: the
     client stopped the rest of the batch after the first one raised.
@@ -227,7 +213,7 @@ def _response_retriable(response: SweepHttpResponse) -> bool:
         return True
     if response.stopped or not response.request_sent:
         return False
-    return response.status >= 500 or _is_sync_page(response)
+    return response.status >= 500
 
 
 EXPLORE_URL = "https://www.google.com/travel/explore"
@@ -604,14 +590,17 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             ):
                 self._stopped_error = exc
             raise
-        if _is_sync_page(response):
-            raise _SyncPage(
-                "Google returned an intermediate sync page. Flight results did not load."
-            )
         html = response.text
         with shared_page_tree(html):
-            # Provider error frames have no controls. Classify them before checking
-            # currency, but never accept cards without the requested context.
+            # Provider error frames and blank forms carry no results. Classify them before
+            # checking currency, but never accept cards without the requested context.
+            if is_blank_route_form(html):
+                error = GoogleFlightsBlocked(
+                    BLANK_ROUTE_MESSAGE, diagnostics=response_diagnostics(response, url)
+                )
+                if self._stopped_error is None:
+                    self._stopped_error = error
+                raise error
             if trip is not None and ds1_error_frame_status(html) is None:
                 self._verify_context(html, trip)
             try:
@@ -667,15 +656,6 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 self._verify_carrier_filters(html, (), trip)
                 raise NoFlightsFound() from exc
             except CompactParseMiss as exc:
-                root = page_tree(html)
-                airports = [
-                    root.css_first(f'input[aria-label^="Where {side}?"]') for side in ("from", "to")
-                ]
-                if all(n is not None and n.attributes.get("value") == "" for n in airports):
-                    raise GoogleFlightsMarkupError(
-                        "Google returned a form with both airports blank. "
-                        "The route did not load. Availability is unknown."
-                    ) from exc
                 raise GoogleFlightsMarkupError(str(exc)) from exc
             if capture_insight and trip is not None:
                 # A bad insight slot must not fail the search that already parsed.
@@ -925,8 +905,6 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
     ) -> tuple[RawFlightCard, ...]:
         try:
             return self._read_page(trip, outbound)
-        except _SyncPage:
-            pass
         except SweepTransportError:
             self.reset()
         except GoogleFlightsBlocked as exc:

@@ -346,6 +346,9 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
   or a named `Retry-After` up to 30 minutes. While it runs,
   every Google flight or hotel search in any process fails `blocked` with
   `rate_limited: true` and sends nothing. A proxied 429 writes no cooldown.
+- Google's `/sgsync` verification page and a search form with both airports blank
+  (two-slot `ds:1`) are `blocked` on the HTTP path, before any echo check. Neither is
+  replayed or records a cooldown, and the verification script is never run.
 - A raw status 13 does not prove an IP block or a cause. Diagnostics carry the
   endpoint host and path, the HTTP or RPC status, `request_sent`, `attempts`, and
   the cooldown basis. Never include query parameters.

@@ -9,6 +9,16 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+### Fixed
+
+- Searches with an infant work again. The Google Flights query swapped infants
+  on lap and infants in their own seat, so the public search failed its
+  occupancy check and offer links opened with the wrong kind of infant.
+- Google's "Verifying your request" page and a search form with both airports
+  blank are reported as `blocked` instead of `markup_drift`. Neither is retried,
+  the rest of that search is not sent, and the message says what to do. A
+  filtered search no longer reports the blank form as a missing filter.
+
 ## [1.10.1] - 2026-12-29
 
 ### Changed

@@ -41,6 +41,7 @@ from viajante.ratelimit import (  # noqa: F401 - re-exported for callers and tes
     PAUSE_MESSAGE,
     RATE_LIMIT_COOLDOWN_SECONDS,
     RATE_LIMIT_MAX_COOLDOWN_SECONDS,
+    VERIFICATION_MESSAGE,
     note_rate_limited,
     note_repeated_throttle,
     rate_limit_advice,
@@ -204,6 +205,15 @@ def _looks_blocked(html: str, final_url: str) -> bool:
     return rpc_error_status(html) is not None
 
 
+def is_verification_page(url: str) -> bool:
+    """Google's /sgsync check. Only an HTTP client is stopped by it: a browser passes through."""
+    if "/sgsync" not in url:
+        return False
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    return parts.path == "/sgsync" and (host == "google.com" or host.endswith(".google.com"))
+
+
 def _is_consent_interstitial(url: str) -> bool:
     lowered = url.casefold()
     return "consent.google" in lowered and "/sorry/" not in lowered
@@ -274,7 +284,7 @@ class SweepHttpResponse:
     @cached_property
     def blocked(self) -> bool:
         """Share one scan between batch stop checks and the page parser."""
-        return looks_blocked(self.text, self.url)
+        return is_verification_page(self.url) or looks_blocked(self.text, self.url)
 
 
 # Not an HTTP status: marks a multiplexed job whose request raised before any response.
@@ -900,6 +910,8 @@ def _raise_if_blocked(response: SweepHttpResponse, fallback_url: str) -> None:
             "Google Flights requires a browser to reject cookies at consent.google.com. "
             "Run one explicit --fetch detail search with Chromium, then repeat the public query."
         )
+    if is_verification_page(response.url):
+        raise GoogleFlightsBlocked(VERIFICATION_MESSAGE)
     if response.blocked:
         raise GoogleFlightsBlocked(
             f"Google Flights blocked the sweep at {final_url or fallback_url}"

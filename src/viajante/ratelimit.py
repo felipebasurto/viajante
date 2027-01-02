@@ -41,12 +41,25 @@ _HOSTED_THROTTLE_HINT = (
     "or with pip install viajante."
 )
 # The first pause, before the cooldown is recorded. The code stays in diagnostics.
+_OWN_COMPUTER = (
+    "This works better on your own computer, in the ChatGPT or Claude desktop app "
+    "with npx -y @viajante/mcp, or with pip install viajante."
+)
 PAUSE_MESSAGE = (
     "Google Flights paused this request. That often happens after many searches, "
     "or on a shared cloud IP. Availability is unknown. Wait 15-30 minutes. "
-    "Don't add airports or start a new search until then. "
-    "This works better on your own computer, in the ChatGPT or Claude desktop app "
-    "with npx -y @viajante/mcp, or with pip install viajante."
+    "Don't add airports or start a new search until then. " + _OWN_COMPUTER
+)
+# Google's /sgsync page ("Verifying your request...") runs a browser check. Viajante
+# never runs that script.
+VERIFICATION_MESSAGE = (
+    "Google asked to verify this request before showing results. That often happens "
+    "on a shared cloud IP. Availability is unknown. Wait before searching again. " + _OWN_COMPUTER
+)
+BLANK_ROUTE_MESSAGE = (
+    "Google returned a form with both airports blank. The route did not load. "
+    "Google often answers shared cloud IPs this way. Availability is unknown. "
+    "Wait before searching again. " + _OWN_COMPUTER
 )
 _COOLDOWN_BASES = {
     "provider_retry_after",

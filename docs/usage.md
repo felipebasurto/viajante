@@ -1173,7 +1173,7 @@ parsed fields. The report types and JSON fields are defined in
 | `no_results` | The search returned no results. On a public page the message names the route and dates asked for. |
 | `currency_mismatch` | Owned rows existed, but none matched the requested currency keep. Skiplagged cards are USD; viajante does not convert. |
 | `rejected` | Google Flights rejected this query. Check the route and dates, or try one airport. On a public page the message names them. |
-| `blocked` | Google paused the request or blocked access. The message says how long to wait. Do not add airports or start a new search until then. The batch is not replayed. |
+| `blocked` | Google paused the request or blocked access, asked to verify the request, or returned a search form with both airports blank. The message says how long to wait. Do not add airports or start a new search until then. The batch is not replayed. |
 | `markup_drift` | The page could not be read. Wait and retry this one search once. If it persists, run viajante on your own computer. A catalog that lists destination cards but no priced rows is the same code. |
 | `cards_unparsed` | A public Flights or Booking page loaded, but some attempted cards did not parse. Parsed rows are kept; the query is partial (`seen` and `parsed` on its `page_errors`). Every card failing stays `markup_drift`. |
 | `fetch_failed` | The request failed for another reason. |

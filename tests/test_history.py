@@ -1041,7 +1041,10 @@ history.append_observations([row])
 """
 
 _SAVE = """
-import sys, time
+import os, sys, time
+state = os.environ["VIAJANTE_STATE_DIR"]
+import _isolate  # Share the parent's frozen date: a past departure is refused.
+os.environ["VIAJANTE_STATE_DIR"] = state
 from pathlib import Path
 from viajante import watch
 start, index, day = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -1056,7 +1059,13 @@ class ConcurrencyTests(_State):
 
     def run_together(self, script: str, *extra: str) -> None:
         start = self.state / "go"
-        env = {**os.environ, "VIAJANTE_STATE_DIR": str(self.state)}
+        env = {
+            **os.environ,
+            "VIAJANTE_STATE_DIR": str(self.state),
+            "PYTHONPATH": os.pathsep.join(
+                [str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]
+            ),
+        }
         procs = [
             subprocess.Popen(
                 [sys.executable, "-c", script, str(start), str(i), *extra],

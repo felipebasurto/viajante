@@ -324,6 +324,12 @@ Only failures that can succeed on a second try are retried:
   not switch to browser detail after a block. A batch stops
   scheduling pending work on a block; unsent work reports `request_sent: false`
   and `attempts: 0`.
+- Google's `/sgsync` verification page ("Verifying your request...") and a
+  search form with both airports blank and a two-slot `ds:1` are `blocked`.
+  Both are what Google serves shared cloud IPs for routes that return results
+  from a home connection. They are classified before the echo checks, are never
+  replayed, stop the rest of that search and record no cooldown. Viajante never
+  runs the verification script. The browser path still passes through `/sgsync`.
 - A direct HTTP 429 resets the TLS session and writes a shared cooldown file in the
   state dir (2 min, or the named Retry-After up to 30 min). While it runs, every Google search in
   any viajante process on the machine fails instantly with `Not sent.` and
