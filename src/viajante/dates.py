@@ -1149,6 +1149,7 @@ def nearby_date_grid(
                 status=row.status,
                 empty_reason=row.empty_reason,
                 error=row.error,
+                page_errors=row.page_errors,
             )
         )
     return NearbyDates(

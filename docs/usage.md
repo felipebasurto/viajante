@@ -134,7 +134,9 @@ same public date calendar as `dates` and `flex`. Within one public search, overl
 grids share fully parsed, priced days for identical queries. The missing days of every
 grid in one search are fetched together, each distinct day once. The requested day's price uses the eligible fares before `--top`.
 Multi-city queries omit the grid. A day with no price is not "no flights"; read
-`empty_reason` or `error`. The grid does not change `offers`. `0` turns it off.
+`empty_reason` or `error`, and every `delta` is null when that day is the requested one.
+A day that loaded only in part carries `page_errors`, and the MCP envelope is `partial`.
+The grid does not change `offers`. `0` turns it off.
 
 Exclusions: a named origin or destination in an exclude list returns nothing, unless `--nearby` already owned a
 non-excluded airport in the same city. An unnamed side stays unset. Do not rewrite a route to a substitute airport.
@@ -290,7 +292,8 @@ shows `met`, `unmet`, or `unknown` per requirement. Unknown clocks, stop counts,
 bag counts, and durations cannot prove a requirement; they stay `unknown` and are
 called out in `tradeoffs`. Any unproven requirement is named when relaxed. Other filters
 (`--price-cap`, airlines, `--via`, overnight, layover bounds) are never relaxed,
-and round-trip and multi-city packages are not relaxed at all. A relaxed pick
+and round-trip and multi-city packages are not relaxed at all. On those packages,
+stop, clock, and duration requirements are checked on every journey. A relaxed pick
 may fail a filter that emptied `offers`, so read `relaxed_requirements` before
 presenting it as a match. Over MCP, a query with `empty_reason` `filtered_out`
 (envelope status `no_results` when every query is `filtered_out`) that still has
@@ -307,6 +310,7 @@ says what was not listed. A free third slot is an `alternative`. Each entry carr
 `evidence_id` and `google_flights_url`; the full `offer` is embedded only when the
 query's `offers` list does not include it (for example a relaxed pick). Offers with the
 same carrier, clocks, and stop count are one flight; the cheaper fare is kept.
+Packages must also match on each later journey's clocks, duration, and stops.
 Connections longer than three times the fastest nonstop (or the shortest known
 offer when no nonstop exists) are left out of the comparison and the `ranked`
 shortlist. `--sort price` retains those connections in the fare-ordered offers.
@@ -679,7 +683,9 @@ total excludes ranking buffers. Check the original offers with
 
 Use `dates` to compare departure dates across an inclusive window of up to
 31 days. Without `--nights`, it searches one-way fares. With `--nights`, each
-departure is priced as a round trip of that length.
+departure is priced as a round trip of that length. `dates`, `flex`, and
+`--nearby-days` filter round trips as `flights` does: clock bounds and
+`--max-duration` apply to each journey.
 
 ```bash
 viajante dates BOS-LHR --from 2027-04-01 --to 2027-04-30 --nights 7
@@ -695,7 +701,7 @@ viajante flex BOS-LHR --around 2027-04-12 --flex 3 --nights 7
 This checks April 9–15 with one public-page GET per day (up to 31), selects
 the cheapest returned date, and ranks that date's offers from the page it already
 fetched, unless a provider block stopped the search. Day failures
-remain attached to their rows; an unpriced or failed day is never treated as a
+remain attached to their rows, and the CLI says how many days did not load; an unpriced or failed day is never treated as a
 fare. `dates` and `flex` always use public-page GETs and never launch Playwright. For `flex`, `typical` is stamped at report level from the same window.
 
 `dates` uses the same explicit per-day GET fanout across its requested window,

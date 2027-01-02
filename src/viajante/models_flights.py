@@ -981,6 +981,7 @@ class NearbyDatePrice:
     status: Literal["ok", "empty", "error"] = "ok"
     empty_reason: Optional[EmptyReason] = None
     error: Optional[SearchError] = None
+    page_errors: Tuple[SearchError, ...] = ()
 
     def to_dict(self) -> Mapping[str, object]:
         payload: dict[str, object] = {
@@ -996,6 +997,8 @@ class NearbyDatePrice:
         _put_present(payload, "empty_reason", self.empty_reason)
         if self.error is not None:
             payload["error"] = self.error.to_dict()
+        if self.page_errors:
+            payload["page_errors"] = [error.to_dict() for error in self.page_errors]
         return payload
 
 

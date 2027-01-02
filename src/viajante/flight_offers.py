@@ -19,6 +19,7 @@ from viajante.flight_filters import (
     _passes_overnight_filters,
     _passes_via_filters,
 )
+from viajante.flight_packages import _passes_packaged_filters, package_shop_filters
 from viajante.flight_routes import _trip_max_stops
 from viajante.flight_time import matches_trip_window, meets_min_stay, stay_minutes
 from viajante.google_flights_rpc import RawFlightCard
@@ -254,13 +255,19 @@ def _shop_offers(
     baggage_buffer: int = 0,
 ) -> tuple[list[FlightOffer], list[FlightOffer]]:
     """One parse per card: (pool, eligible). Eligible also meets the requirements;
-    the pool keeps the rest so a recommendation can report a relaxation."""
+    the pool keeps the rest so a recommendation can report a relaxation.
+
+    A round trip or multi-city package is judged on every journey. Flights, dates,
+    flex and nearby days all filter here.
+    """
     max_stops = _trip_max_stops(trip)
+    packaged = len(trip.legs) > 1
+    shop_filters = package_shop_filters(filters, packaged)
     # With alliances on the request the provider applied a unioned include;
     # a card may qualify through an alliance member we cannot verify locally.
     airlines = trip.airlines if not trip.alliances else None
     shared: dict[str, Any] = {
-        **vars(filters),
+        **vars(shop_filters),
         "round_trip": trip if isinstance(trip, RoundTrip) else None,
         "baggage_buffer": baggage_buffer,
         "airlines": airlines,
@@ -280,10 +287,10 @@ def _shop_offers(
             raw,
             offer,
             max_stops,
-            filters=filters,
+            filters=shop_filters,
             bags=trip.bags,
             carry_on=trip.carry_on,
-        ):
+        ) and (not packaged or _passes_packaged_filters(offer, trip, filters)):
             eligible.append(offer)
     return pool, eligible
 
@@ -444,6 +451,29 @@ def _rank_offers(
     return tuple(deduped)
 
 
+def _package_pools(
+    offers: Sequence[FlightOffer],
+    *,
+    top: int,
+    sort: FlightSearchSort,
+    pareto: bool,
+) -> tuple[list[FlightOffer], list[FlightOffer]]:
+    """Keep the original ranking prefix. Only Pareto needs the remaining passing rows.
+
+    Take chunks of ``top`` passing offers until there are enough distinct ranked offers.
+    Later rows must not change the ordinary ranking, recommendation or stops comparison.
+    """
+    candidates = sorted(offers, key=lambda offer: _offer_sort_key(offer, sort))
+    eligible: list[FlightOffer] = []
+    for start in range(0, len(candidates), top):
+        eligible.extend(candidates[start : start + top])
+        if len(_rank_offers(eligible, top=top, sort=sort)) >= top:
+            if pareto:
+                return eligible, candidates
+            break
+    return eligible, eligible
+
+
 def _recommend(
     trip: Trip,
     pool: Sequence[FlightOffer],
@@ -473,6 +503,6 @@ def _recommend(
         return recommendation
     note = (
         "Round-trip and multi-city: requirements were applied to every journey before ranking "
-        "and cannot be relaxed; the per-offer requirement check covers the first journey only."
+        "and cannot be relaxed."
     )
     return replace(recommendation, notes=(*recommendation.notes, note))

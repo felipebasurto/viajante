@@ -29,6 +29,7 @@ from viajante.flight_filters import (
 )
 from viajante.flight_offers import (
     FlightSearchSort,
+    _package_pools,
     _rank_offers,
     _recommend,
     _shop_offers,
@@ -37,7 +38,6 @@ from viajante.flight_offers import (
     offers_from_cards,
     validate_sort,
 )
-from viajante.flight_packages import _package_pools, package_shop_filters
 from viajante.flight_provider import provider_options
 from viajante.flight_routes import (
     _is_route_spec,
@@ -295,13 +295,10 @@ def _run_search(
 
     def _success_from_cards(trip: Trip, cards: Sequence[RawFlightCard]) -> QuerySuccess:
         packaged = len(trip.legs) > 1
-        shop_filters = package_shop_filters(filters, packaged)
-        pool, eligible = _shop_offers(cards, trip, shop_filters, baggage_buffer=baggage_buffer)
-        comparison_pool = eligible
+        pool, eligible = _shop_offers(cards, trip, filters, baggage_buffer=baggage_buffer)
+        comparison_pool = daily = eligible
         if packaged:
-            eligible, comparison_pool = _package_pools(
-                eligible, trip, filters, top=top, sort=sort, pareto=pareto
-            )
+            eligible, comparison_pool = _package_pools(eligible, top=top, sort=sort, pareto=pareto)
             pool = eligible
         ranked = _rank_offers(eligible, top=top, sort=sort)
         recommendation = _recommend(trip, pool, filters, currency=currency, packaged=packaged)
@@ -322,11 +319,6 @@ def _run_search(
         ):
             # Use the calendar's fare pool. A display shortlist can hide the cheapest
             # fare, and package ranking may stop after only the first passing chunk.
-            daily = (
-                eligible
-                if isinstance(trip, FlightQuery)
-                else offers_from_cards(cards, trip, filters, baggage_buffer=baggage_buffer)
-            )
             if daily:
                 day_query = replace(trip, nearby_label=None) if trip.nearby_label else trip
                 nearby_rows[day_query] = DatePriceRow(
@@ -719,8 +711,9 @@ def _query_blocked(result: QueryResult) -> bool:
 
 def _grid_blocked(grid: NearbyDates) -> bool:
     return any(
-        cell.error is not None and cell.error.code == SearchErrorCode.BLOCKED
+        error is not None and error.code == SearchErrorCode.BLOCKED
         for cell in grid.prices
+        for error in (cell.error, *cell.page_errors)
     )
 
 

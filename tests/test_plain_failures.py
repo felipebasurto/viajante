@@ -10,12 +10,13 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, datetime
 from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from viajante.cli import _owned_shop_filters_from_args
 from viajante.cli_main import _cli_parser, main
-from viajante.cli_report import _print_dates_report
-from viajante.dates import format_week_calendar, search_dates
+from viajante.cli_report import _print_dates_report, _print_flex_report
+from viajante.dates import format_week_calendar, search_dates, search_flex
 from viajante.envelope import EMPTY_NOTES, stamp_search
 from viajante.flight_routes import metro_fanout_warning, parse_flight_plan
 from viajante.google_capabilities import (
@@ -23,7 +24,11 @@ from viajante.google_capabilities import (
     GoogleFlightsUnsupported,
     validate_capabilities,
 )
-from viajante.google_flights import GoogleFlightsRejected
+from viajante.google_flights import (
+    GoogleFlightsMarkupError,
+    GoogleFlightsRejected,
+    RawFlightCard,
+)
 from viajante.google_flights_public import classify_failure
 from viajante.mcp_server import _tool_error_text
 from viajante.models import FlightQuery
@@ -84,6 +89,19 @@ class CalendarNoteTests(unittest.TestCase):
         self.assertLess(text.index("did not load"), text.index("  min "))
         self.assertIn("—  The search did not complete", text)
         self.assertNotIn("not_loaded", text)
+
+    def test_flex_names_failed_days_beside_the_chosen_day(self) -> None:
+        def fetch(trip):
+            if trip.departure_date != DAY:
+                raise GoogleFlightsMarkupError("page did not load")
+            return [RawFlightCard("Air", "08:00", "20:00", "7 hr", "Nonstop", "$400")]
+
+        source = SimpleNamespace(fetch=fetch, close=lambda: None)
+        report = search_flex("JFK", "LHR", DAY, 1, currency="USD", source=source)
+        out = StringIO()
+        with redirect_stdout(out):
+            _print_flex_report(report)
+        self.assertIn("2 of 3 dates did not load", out.getvalue())
 
 
 class PauseAndMetroTests(unittest.TestCase):

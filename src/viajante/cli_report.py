@@ -393,10 +393,13 @@ def _print_nearby_dates(grid: NearbyDates, currency: str) -> None:
             note = EMPTY_NOTES.get(cell.empty_reason or "")
             reason = f"  {note}" if note else ""
             print(f"    {when}  {offset}  —{reason}")
-            continue
-        delta = "0" if cell.delta == 0 else f"{cell.delta:+.0f}"
-        mark = "  cheapest" if cell.cheapest else ""
-        print(f"    {when}  {offset}  {format_money(cell.price, currency)}  {delta}{mark}")
+        else:
+            delta = ""
+            if cell.delta is not None:
+                delta = "  0" if cell.delta == 0 else f"  {cell.delta:+.0f}"
+            mark = "  cheapest" if cell.cheapest else ""
+            print(f"    {when}  {offset}  {format_money(cell.price, currency)}{delta}{mark}")
+        _print_page_errors(cell.page_errors, indent="      ")
 
 
 def _print_google_flights_url(url: Optional[str], *, indent: str = "    ") -> None:
@@ -963,6 +966,9 @@ def _print_flex_report(report: FlexSearchReport) -> None:
             print("  (no eligible offers)")
         _print_google_flights_url(report.google_flights_url, indent="  ")
         return
+    gap = calendar_gap_line(report.days)
+    if gap:
+        print(f"  {gap}")
     for offer in report.offers:
         print(_format_offer_row(offer, report.currency))
         if offer.google_flights_url and offer.google_flights_url != report.google_flights_url:

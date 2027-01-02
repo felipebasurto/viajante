@@ -18,6 +18,7 @@ fewest requirements are relaxed; ties relax the earlier name in
 
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import combinations
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
@@ -29,7 +30,7 @@ from viajante.models_flights import (
     ShortlistEntry,
     Status,
 )
-from viajante.parsers import clock_minutes
+from viajante.parsers import clock_minutes, parse_duration_hours, parse_stops_count
 
 # Hide connections slower than this multiple of the fastest nonstop/shortest
 # elapsed time. Short-haul overnight hops drop out; long-haul 1-stops stay.
@@ -105,6 +106,28 @@ def _status(offer: FlightOffer, name: str, value: Any) -> Status:
     if known is None:
         return "unknown"
     return "met" if known >= value else "unmet"
+
+
+def _statuses(offer: FlightOffer, requirements: Requirements) -> dict[str, Status]:
+    """Each stated requirement. A package must meet it on every journey, as its filters do."""
+    stated = requirements.stated()
+    journeys = [offer]
+    if stated and len(offer.legs) > 1:
+        journeys = [
+            replace(
+                offer,
+                departure=leg.departure,
+                arrival=leg.arrival,
+                duration_hours=parse_duration_hours(leg.duration),
+                stops_count=parse_stops_count(leg.stops),
+            )
+            for leg in offer.legs
+        ]
+    statuses: dict[str, Status] = {}
+    for name in stated:
+        seen = {_status(journey, name, getattr(requirements, name)) for journey in journeys}
+        statuses[name] = "unmet" if "unmet" in seen else "unknown" if "unknown" in seen else "met"
+    return statuses
 
 
 def departure_slot(offer: FlightOffer) -> Optional[str]:
@@ -220,10 +243,7 @@ def recommend_offers(
     """
     requirements = requirements or Requirements()
     stated = requirements.stated()
-    rows = [
-        (offer, {name: _status(offer, name, getattr(requirements, name)) for name in stated})
-        for offer in offers
-    ]
+    rows = [(offer, _statuses(offer, requirements)) for offer in offers]
     relaxed: Tuple[str, ...] = ()
     candidates: list[tuple[FlightOffer, Mapping[str, Status]]] = []
     for size in range(len(stated) + 1 if relax else 1):
@@ -391,10 +411,17 @@ def _fast_key(offer: FlightOffer, price: bool) -> tuple:
 def _dedupe(
     offers: Sequence[FlightOffer], currency_of: Callable[[FlightOffer], Optional[str]]
 ) -> list[FlightOffer]:
-    """Same carrier, clocks and stop count are one flight; keep the cheaper fare."""
+    """Same carrier, clocks and stop count on every journey are one flight; keep the cheaper."""
     kept: dict[tuple, FlightOffer] = {}
     for offer in offers:
-        key = (currency_of(offer), offer.airline, offer.departure, offer.arrival, offer.stops_count)
+        key = (
+            currency_of(offer),
+            offer.airline,
+            offer.departure,
+            offer.arrival,
+            offer.stops_count,
+            tuple((leg.departure, leg.arrival, leg.duration, leg.stops) for leg in offer.legs[1:]),
+        )
         held = kept.get(key)
         if held is None or (_cost(offer), _duration_key(offer)) < (
             _cost(held),

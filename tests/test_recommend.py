@@ -4,6 +4,7 @@ import _isolate  # noqa: F401
 import json
 import random
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Optional
 from unittest.mock import patch
@@ -276,6 +277,21 @@ class DedupeTests(unittest.TestCase):
     def test_same_clocks_other_carrier_is_not_a_duplicate(self) -> None:
         rec = recommend([make(airline="Delta"), make(airline="United", price=610)])
         self.assertEqual(rec.duplicates_removed, 0)
+
+    def test_packages_sharing_an_outbound_differ_by_their_return(self) -> None:
+        out = RawJourneyLeg("08:00", "15:00", "7 hr", "Nonstop")
+        slow = RawJourneyLeg("10:00", "20:00", "14 hr", "Nonstop")
+        fast = RawJourneyLeg("10:00", "20:00", "8 hr", "Nonstop")
+        rec = recommend(
+            [
+                replace(make(price=700, hours=21), legs=(out, slow)),
+                replace(make(price=720, hours=21), legs=(out, slow)),
+                replace(make(price=710, hours=15), legs=(out, fast)),
+            ]
+        )
+        self.assertEqual(rec.duplicates_removed, 1)
+        self.assertEqual(rec.compared, 2)
+        self.assertEqual(rec.entries[0].offer.price, 710)
 
 
 class UnknownFieldWordingTests(unittest.TestCase):
@@ -587,6 +603,31 @@ class PipelineTests(unittest.TestCase):
             packaged=True,
         )
         self.assertIn("cannot be relaxed", rec.notes[-1])
+
+    def test_package_requirements_are_judged_on_every_journey(self) -> None:
+        trip = RoundTrip("JFK", "LHR", date(2026, 9, 1), date(2026, 9, 8), max_stops=1)
+        out = RawJourneyLeg("09:00", "21:00", "7 hr", "Nonstop")
+        back = RawJourneyLeg("12:00", "15:00", "8 hr", "Nonstop")
+        package = card(departure="09:00", arrival="21:00", price="$400", legs=(out, back))
+        filters = parse_offer_filters(max_duration_hours=10)
+        result = self._search((package,), query=trip, filters=filters).queries[0]
+        self.assertEqual(result.recommendation.entries[0].requirements["max_duration"], "met")
+
+        offer = result.offers[0]
+        for requirements in (
+            Requirements(max_duration=7.5),
+            Requirements(depart_window=(480, 600)),
+            Requirements(depart_before=600),
+            Requirements(arrive_after=1000),
+        ):
+            with self.subTest(requirements=requirements):
+                rec = recommend([offer], requirements)
+                self.assertEqual(rec.relaxed_requirements, requirements.stated())
+        unknown = replace(offer, legs=(out, replace(back, duration=None)))
+        rec = recommend([unknown], Requirements(max_duration=10))
+        self.assertEqual(rec.entries[0].requirements["max_duration"], "unknown")
+        rec = recommend([unknown], Requirements(max_duration=6))
+        self.assertEqual(rec.entries[0].requirements["max_duration"], "unmet")
 
 
 class SurfaceTests(unittest.TestCase):

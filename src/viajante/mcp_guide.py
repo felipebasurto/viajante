@@ -334,9 +334,10 @@ Do not brute-force a date matrix. search_flights nearby_days (default 0, off)
 adds nearby_dates to that search: the cheapest owned fare per day for ±N around
 the requested date, delta against that date, and cheapest true on the lowest
 priced day. Round trips shift outbound and return together and keep the trip
-length. The grid is one batched public date-calendar window per one-way or
-round-trip query. Multi-city queries omit it. It does not change offers. An
+length. Each one-way or round-trip query gets a grid, and one search batches their
+public date-calendar days together. Multi-city queries omit it. It does not change offers. An
 unpriced cell carries empty_reason or an error; it is not "no flights".
+A cell that loaded only in part carries page_errors.
 search_explore is dest triage from an origin.
 search_dates uses bounded per-day public-page GETs and has no fetch parameter. A long
 round-trip window should pass deadline_seconds so finished days return early and the
