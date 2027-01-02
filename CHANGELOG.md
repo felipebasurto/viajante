@@ -9,6 +9,20 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+### Changed
+
+- Round-trip `flex` searches, nearby-date grids and deals checks read only the
+  return pages that can change their result. `flex` then reads every candidate
+  of the day it chooses. In a simulated seven-night deals run this took 32
+  requests instead of 100 and returned the same fares.
+- The nearby-date grids of one search, and the calendars of `dates --nearby`,
+  are fetched in one batch. A day two grids share is requested once.
+- Deal feeds are scanned once for routes. A 120 KB feed takes about 11 ms
+  instead of 2.6 s.
+  [Measurements](docs/performance.md#fewer-requests-and-waves-2027-01-02).
+- `search_split_tickets` accepts `depart_before` and `arrive_after`.
+- Hotel price history keeps searches sorted by distance in their own series.
+
 ### Fixed
 
 - Searches with an infant work again. The Google Flights query swapped infants
@@ -18,6 +32,33 @@ history up to commit 6ee0fb7.
   blank are reported as `blocked` instead of `markup_drift`. Neither is retried,
   the rest of that search is not sent, and the message says what to do. A
   filtered search no longer reports the blank form as a missing filter.
+- `dates`, `flex` and `--nearby-days` filter round trips as `flights` does.
+  Clock bounds now apply to the return too, and `--max-duration` applies to
+  each journey instead of their sum.
+- `recheck_offer` reports `check_failed` when part of the search failed and the
+  offer was not found. A rate-limited return page could read as `not_found`.
+  Round-trip rechecks compare every fetched package instead of the 20 cheapest.
+- `trip_total` counts every journey. With two one-way flights and a check-in
+  the day after departure, the outbound fare was left out. `trip` also rejects
+  invalid hotel options before searching flights.
+- `--split-tickets` applies `--depart-before` and `--arrive-after`.
+- `verify_answer` checks an amount written right after an airport code, such as
+  `LHR 99 USD`, and accepts amounts viajante returned, such as the typical
+  range, nearby-date differences and nightly room rates.
+- The recommendation keeps round trips that share an outbound but differ on the
+  return, and checks `--max-duration` per journey.
+- `--nearby-days` no longer crashes in the terminal when the requested day has
+  no fare. A partly loaded day carries `page_errors` and the result is partial.
+  `flex` says how many days did not load.
+- `validate_itinerary` can pass `no_overnight` on a connection with dated
+  segments or a known layover.
+- `remember_hours` saves round trips found by the default search.
+- One Explore destination missing from the airport catalogue no longer fails
+  the whole search. It is named in `warnings`.
+- `deals` sends no live check after any block and names a failed feed or
+  Explore search on stderr, also with `--quiet-when-empty`.
+- A Booking page where no card can be read is `markup_drift` and is not retried.
+- `--near -33.87,151.21` is accepted without `=`.
 
 ## [1.10.1] - 2026-12-29
 
