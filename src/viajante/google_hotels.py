@@ -120,16 +120,20 @@ class GoogleHotelsSource:
         )
         return f"{HOTELS_SEARCH_URL}?{params}"
 
-    def prefetch(self, queries: Sequence[HotelQuery]) -> None:
+    def prefetch(self, queries: Sequence[HotelQuery]) -> list[HotelQuery]:
         """Fetch several stays' public pages together for the ``fetch`` calls that follow.
 
         Price pages go in one batch, then the relevance pages of the stays whose price page
         loaded or was empty. A page lost in transit, cut by the deadline or left unsent is
-        dropped, so ``fetch`` handles that stay as it would alone.
+        dropped, so ``fetch`` handles that stay as it would alone. Returns the stays whose
+        price page arrived.
         """
+        fetched: list[HotelQuery] = []
+        if not self._public_page or len(queries) < 2:
+            return fetched
         getter = getattr(self._ensure_client(), "get_many", None)
-        if not self._public_page or len(queries) < 2 or not callable(getter):
-            return
+        if not callable(getter):
+            return fetched
         pending = list(queries)
         for wave in range(2):
             jobs = {
@@ -138,14 +142,14 @@ class GoogleHotelsSource:
                 if len(self._sorts(query)) > wave
             }
             if not jobs:
-                return
+                break
             try:
                 checkpoint()
                 responses = getter(list(jobs), timeout=self._timeout)
             except Exception:
-                return
+                break
             pending = []
-            blocked = any(is_rate_limited_response(r) for r in responses)
+            block: Optional[HotelsBlocked] = None
             for (url, query), response in zip(jobs.items(), responses, strict=True):
                 if response.deadline or _transient(response) or not response.request_sent:
                     continue
@@ -156,10 +160,28 @@ class GoogleHotelsSource:
                 except Exception as exc:
                     outcome = exc
                 self._decoded[url] = (response, outcome)
+                if wave == 0:
+                    fetched.append(query)
                 if isinstance(outcome, (HotelPage, EmptyHotelResults)):
                     pending.append(query)
-            if blocked:
-                return
+                if isinstance(outcome, HotelsBlocked) and (block is None or outcome.rate_limited):
+                    block = outcome
+            if block is not None:
+                for query in pending if wave == 0 else ():
+                    for sort in self._sorts(query)[1:]:
+                        url = self._public_url(query, sort)
+                        unsent = SweepHttpResponse(0, "", url, request_sent=False, attempts=0)
+                        self._ready[url] = unsent
+                        self._decoded[url] = (
+                            unsent,
+                            HotelsBlocked(
+                                NOT_SENT + "Remaining batch stopped after a provider block.",
+                                rate_limited=block.rate_limited,
+                                retry_until=block.retry_until,
+                            ),
+                        )
+                break
+        return fetched
 
     def fetch(
         self,
@@ -332,16 +354,18 @@ class GoogleHotelsSource:
             raise HotelsBlocked("Google asked to accept or reject cookies before searching.")
         if is_verification_page(response.url):
             raise HotelsBlocked(VERIFICATION_MESSAGE)
+        # The query string names the stay, so messages leave it out.
+        endpoint = url.partition("?")[0]
         if response.status in {403, 429, 503} or _looks_blocked(f"{response.text} {response.url}"):
             # A multiplexed job never sent because a sibling was 429'd carries the
             # status but no advice; it is still a rate limit, not a content block.
             raise HotelsBlocked(
-                f"Google Hotels HTTP {response.status} from {url}",
+                f"Google Hotels HTTP {response.status} from {endpoint}",
                 rate_limited=response.status == 429,
                 retry_until=response.retry_until if response.status == 429 else None,
             )
         if _server_error(response.status):
-            raise SweepTransportError(f"Google Hotels HTTP {response.status} from {url}")
+            raise SweepTransportError(f"Google Hotels HTTP {response.status} from {endpoint}")
         if response.status >= 400:
             raise HotelsParseMiss(f"hotel HTTP {response.status}")
         if stay is not None:

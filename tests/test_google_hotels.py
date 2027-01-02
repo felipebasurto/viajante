@@ -406,7 +406,7 @@ class PublicStayTests(unittest.TestCase):
                 if wave:
                     second.add(url)
                 elif stay.adults == 5:
-                    pages[url] = SweepHttpResponse(403, "", url)
+                    pages[url] = SweepHttpResponse(404, "", url)
         lost = probe._public_url(stays[0], probe._sorts(stays[0])[0])
 
         class Client:
@@ -444,6 +444,57 @@ class PublicStayTests(unittest.TestCase):
         self.assertEqual([len(batch) for batch in batched.batches], [4, 2])
         self.assertLessEqual(set(batched.batches[1]), second)
         self.assertEqual(batched.singles, [lost])
+
+        # A block in the batch keeps the pages that arrived and sends nothing more.
+        pages[lost] = SweepHttpResponse(403, "", lost)
+        lost = ""
+        batched = Client()
+        first, *rest = run(batched)
+        self.assertEqual(first.error.code, SearchErrorCode.BLOCKED)
+        self.assertEqual((len(batched.batches), batched.singles), (1, []))
+        self.assertTrue(rest[0].offers)
+        self.assertEqual(rest[0].page_errors[0].code, SearchErrorCode.BLOCKED)
+
+    def test_a_block_keeps_its_message_and_stops_the_remaining_stays(self):
+        from unittest.mock import Mock
+
+        from viajante.ratelimit import NOT_SENT, VERIFICATION_MESSAGE
+
+        verify = SweepHttpResponse(200, "<html></html>", "https://www.google.com/sgsync?url=x")
+        forbidden = SweepHttpResponse(403, "", "https://www.google.com/travel/search")
+        good = SweepHttpResponse(200, self.page(QUERY))
+        for replies, widen, said in (
+            ([verify], False, VERIFICATION_MESSAGE),
+            (
+                [forbidden],
+                False,
+                "Google Hotels HTTP 403 from https://www.google.com/travel/search",
+            ),
+            ([good, verify], True, VERIFICATION_MESSAGE),
+        ):
+            with self.subTest(said=said, widen=widen):
+                client = Mock(spec=["get", "close"])
+                client.get.side_effect = replies
+                source = GoogleHotelsSource(
+                    client=client, currency="EUR", public_page=True, widen=widen
+                )
+                report = _run_search(
+                    (QUERY, QUERY, QUERY),
+                    top=1,
+                    source=source,
+                    sleep=lambda _: None,
+                    random_gen=Random(0),
+                    now=lambda: datetime(2026, 8, 10),
+                    provider="google-hotels",
+                    currency="EUR",
+                )
+                self.assertEqual(client.get.call_count, len(replies))
+                first, *rest = report.queries
+                error = first.page_errors[0] if widen else first.error
+                self.assertEqual((error.code, error.message), (SearchErrorCode.BLOCKED, said))
+                for row in rest:
+                    self.assertEqual(row.error.code, SearchErrorCode.BLOCKED)
+                    self.assertEqual(row.error.message, NOT_SENT + said)
 
 
 class GoogleHotelsFetchTests(unittest.TestCase):

@@ -1752,22 +1752,24 @@ class HotelCliTests(unittest.TestCase):
         self.assertEqual(search.call_args.kwargs["source"], "google")
 
     def test_google_source_rejects_compare_cancellation(self) -> None:
-        with patch("viajante.cli.search_hotels") as search:
-            code = main(
-                [
-                    "hotels",
-                    "Prague",
-                    "2026-12-04",
-                    "2026-12-07",
-                    "--currency",
-                    "CZK",
-                    "--source",
-                    "google",
-                    "--compare-cancellation",
-                ]
-            )
-        self.assertEqual(code, 1)
-        search.assert_not_called()
+        # Skiplagged applies no cancellation filter, so both searches would be the same one.
+        for source in ("google", "skiplagged"):
+            with self.subTest(source=source), patch("viajante.cli.search_hotels") as search:
+                code = main(
+                    [
+                        "hotels",
+                        "Prague",
+                        "2026-12-04",
+                        "2026-12-07",
+                        "--currency",
+                        "USD",
+                        "--source",
+                        source,
+                        "--compare-cancellation",
+                    ]
+                )
+            self.assertEqual(code, 1)
+            search.assert_not_called()
 
     def test_google_source_rejects_min_rating_above_five(self) -> None:
         with patch("viajante.cli.search_hotels") as search:

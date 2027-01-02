@@ -25,7 +25,7 @@ from viajante.booking import (
 )
 from viajante.browser import playwright_available
 from viajante.control import checkpoint, controlled, interruptible_sleep
-from viajante.google_flights import SweepTransportError
+from viajante.google_flights import NOT_SENT, SweepTransportError
 from viajante.google_hotels import (
     GoogleHotelsSource,
 )
@@ -309,7 +309,7 @@ def _classify_hotel_failure(exc: BaseException) -> SearchError:
     if isinstance(exc, HotelsBlocked):
         return SearchError(
             code=SearchErrorCode.BLOCKED,
-            message=str(exc) if exc.rate_limited else "Google Hotels blocked the sweep.",
+            message=str(exc) or "Google Hotels blocked the sweep.",
             rate_limited=exc.rate_limited,
             retry_until=exc.retry_until if exc.rate_limited else None,
         )
@@ -365,14 +365,17 @@ def _run_search(
     results: list[HotelQueryResult] = []
     fetch_limit = max(top * 3, 24)
     prefetch = getattr(source, "prefetch", None)
-    if callable(prefetch):
-        prefetch(queries)
+    fetched = prefetch(queries) if callable(prefetch) else ()
+    blocked: Optional[SearchError] = None
     for index, query in enumerate(queries):
+        applied = build_filters(query, html_lang=html_lang, currency=currency)
+        if blocked is not None and query not in fetched:
+            results.append(HotelQueryFailure(query=query, applied=applied, error=blocked))
+            continue
         report_progress(
             f"[{index + 1}/{len(queries)}] {query.location} "
             f"{query.check_in.isoformat()} -> {query.check_out.isoformat()}"
         )
-        applied = build_filters(query, html_lang=html_lang, currency=currency)
         outcome, failure = run_attempts(
             functools.partial(
                 _fetch_hotel_query_once,
@@ -408,7 +411,14 @@ def _run_search(
             )
             report_progress(f"  {outcome.error.code.value}: {outcome.error.message}")
         results.append(outcome)
-        if index + 1 < len(queries):
+        # As in flights, a provider block stops the stays still unsent.
+        errors = outcome.page_errors if isinstance(outcome, HotelQuerySuccess) else (outcome.error,)
+        for error in errors:
+            if error.code == SearchErrorCode.BLOCKED:
+                message = error.message.removeprefix(NOT_SENT)
+                blocked = blocked or replace(error, message=NOT_SENT + message)
+                break
+        if index + 1 < len(queries) and blocked is None:
             sleep(delay(random_gen))
     return HotelSearchReport(
         searched_at=now(),

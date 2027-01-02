@@ -134,8 +134,8 @@ def _build_hotel_queries(args: argparse.Namespace) -> Tuple[HotelQuery, ...]:
         raise ValueError(f"check-in date is in the past: {check_in.isoformat()}")
     if args.compare_cancellation and args.allow_non_refundable:
         raise ValueError("--compare-cancellation cannot be combined with --allow-non-refundable")
-    if args.source == "google" and args.compare_cancellation:
-        raise ValueError("--compare-cancellation cannot be combined with --source google")
+    if args.source != "booking" and args.compare_cancellation:
+        raise ValueError(f"--compare-cancellation cannot be combined with --source {args.source}")
     if args.source == "google" and args.min_rating is not None and args.min_rating > 5:
         raise ValueError("--min-rating must be at most 5 with --source google")
     shared = {
